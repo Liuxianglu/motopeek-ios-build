@@ -1,0 +1,7 @@
+name: Diagnostic Ubuntu
+on: workflow_dispatch
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "HELLO_FROM_UBUNTU"
