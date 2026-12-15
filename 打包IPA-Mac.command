@@ -19,14 +19,21 @@ if ! command -v xcodebuild >/dev/null 2>&1; then
   exit 1
 fi
 
-PROJ="MotoPeek.xcodeproj"
+WORKSPACE="MotoPeek.xcworkspace"
 SCHEME="MotoPeek"
 DERIVED="$(pwd)/.build-ios"
 OUT="$(pwd)/IPA输出"
 mkdir -p "$OUT"
 
+echo "▶ 安装高德 SDK 依赖（CocoaPods）…"
+if ! command -v pod >/dev/null 2>&1; then
+  echo "未找到 CocoaPods，请先安装： sudo gem install cocoapods"
+  exit 1
+fi
+pod install --repo-update
+
 echo "▶ 编译未签名 App…"
-xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration Release \
+xcodebuild -workspace "$WORKSPACE" -scheme "$SCHEME" -configuration Release \
   -destination 'generic/platform=iOS' \
   -derivedDataPath "$DERIVED" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= \
@@ -61,7 +68,7 @@ fi
 if [[ -n "${TEAM_ID:-}" ]]; then
   echo "▶ 尝试生成签名版（Team: $TEAM_ID）…"
   set +e
-  xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration Release \
+  xcodebuild -workspace "$WORKSPACE" -scheme "$SCHEME" -configuration Release \
     -destination 'generic/platform=iOS' \
     -derivedDataPath "$DERIVED" \
     -archivePath "$DERIVED/MotoPeek.xcarchive" \
