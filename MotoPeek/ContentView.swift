@@ -8,6 +8,7 @@ struct ContentView: View {
     @StateObject private var router = RoutePlanner.shared
     @State private var tab = 0
     @State private var showLog = false
+    @State private var showKeySetup = false
 
     var body: some View {
         NavigationStack {
@@ -41,17 +42,60 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 导航页（巡航 + 摩托/自行车 + 搜索 + 途经点 + 历史 + 路线步骤）
+    // MARK: - 导航页（高德 Key 门禁 + 内嵌地图 + 搜索 + 方案 + 模拟/真实导航）
     private var navTab: some View {
         Form {
+            // Key 门禁：没填 Key 时搜索/导航都不能用
+            Section {
+                if router.keyReady {
+                    HStack {
+                        Image(systemName: "key.fill").foregroundColor(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("高德 Key 已启用").font(.subheadline)
+                            Text("地图 / 搜索 / 实时路况 / 模拟导航可用").font(.caption).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Button("更换") { showKeySetup = true }.buttonStyle(.plain)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                            Text("导航需要高德 Key").font(.subheadline.bold())
+                        }
+                        Text("搜索、地图、路线规划和模拟导航都必须先填 Key（个人实名认证后免费）。")
+                            .font(.caption).foregroundColor(.secondary)
+                        Button("去设置高德 Key") { showKeySetup = true }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+
+            // App 内嵌高德地图：显示位置 / 路线 / 目的地
+            if router.keyReady {
+                Section("地图") {
+                    AmapMapView(router: router)
+                        .frame(height: 260)
+                        .cornerRadius(10)
+                    if router.simulating || router.navigating {
+                        HStack {
+                            Image(systemName: "location.fill").foregroundColor(.pink)
+                            Text(router.simulating ? "模拟导航中" : "导航中").font(.subheadline)
+                            Spacer()
+                            Text(router.remainText).font(.subheadline.bold()).foregroundColor(.pink)
+                        }
+                    }
+                }
+            }
+
             Section {
                 VStack(spacing: 10) {
                     HStack {
-                        Image(systemName: "car.fill").foregroundColor(.accentColor)
+                        Image(systemName: "bicycle.circle.fill").foregroundColor(.accentColor)
                         Text("巡航模式").font(.headline)
                         Spacer()
                     }
-                    Text("不设目的地，也能查看地图和道路提醒").font(.caption).foregroundColor(.secondary)
+                    Text("不设目的地，也能查看地图和车速").font(.caption).foregroundColor(.secondary)
                     Button {
                         if router.cruising { router.stopCruise() } else { router.startCruise() }
                     } label: {
@@ -64,8 +108,8 @@ struct ContentView: View {
 
             Section {
                 Picker("路线类型", selection: $router.motorcycle) {
-                    Text("摩托车").tag(true)
-                    Text("自行车").tag(false)
+                    Text("摩托车（不走高速）").tag(true)
+                    Text("驾车").tag(false)
                 }
                 .pickerStyle(.segmented)
             }
@@ -77,12 +121,6 @@ struct ContentView: View {
                         .onSubmit { router.search(router.query) }
                     Button("搜索") { router.search(router.query) }
                         .buttonStyle(.borderedProminent)
-                }
-                Button {
-                    UIPasteboard.general.string.map { router.pasteAmapRoute($0) }
-                } label: {
-                    Label("粘贴高德分享的路线", systemImage: "doc.on.clipboard")
-                        .font(.subheadline).foregroundColor(.orange)
                 }
                 if !router.hits.isEmpty {
                     ForEach(router.hits) { h in
@@ -103,23 +141,18 @@ struct ContentView: View {
 
             // 路线方案选择（搜索目的地后）
             if !router.routeOptions.isEmpty {
-                Section {
-                    HStack {
-                        Text("路线历史").font(.headline)
-                        Spacer()
-                        Button("高德登录 / 验证") { }.font(.caption)
-                    }
+                Section("选择路线方案") {
                     Text(router.status).font(.subheadline).foregroundColor(.secondary)
                     ForEach(router.routeOptions.indices, id: \.self) { i in
                         let opt = router.routeOptions[i]
                         Button {
-                            router.selectedRouteIndex = i
+                            router.selectRoute(i)
                         } label: {
                             HStack {
                                 Image(systemName: router.selectedRouteIndex == i ? "checkmark.circle.fill" : "circle")
                                     .foregroundColor(router.selectedRouteIndex == i ? .accentColor : .secondary)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("方案 \(opt.index) · \(opt.minutes) 分钟")
+                                    Text("\(opt.label) · \(opt.minutes) 分钟")
                                     Text(opt.distanceText).font(.caption).foregroundColor(.secondary)
                                 }
                             }
@@ -135,7 +168,7 @@ struct ContentView: View {
                         Button {
                             router.startSimulation()
                         } label: {
-                            Text(router.simulating ? "重新模拟" : "模拟导航").frame(maxWidth: .infinity)
+                            Text("模拟导航").frame(maxWidth: .infinity)
                         }.buttonStyle(.borderedProminent)
                         Button {
                             router.startRealNavigation()
@@ -143,11 +176,10 @@ struct ContentView: View {
                             Text("开始导航").frame(maxWidth: .infinity)
                         }.buttonStyle(.borderedProminent)
                     }
-                    if router.simulating {
-                        Button("停止模拟") { router.stopSimulation(); router.status = "模拟已停止" }
-                            .foregroundColor(.red)
+                    if router.simulating || router.navigating {
+                        Button("结束导航") { router.end() }.foregroundColor(.red)
                     }
-                    Text("账号过期时，可在这里重新登录高德验证。可提前准备沿线地图：罪恶都市和极简黑白支持在「圆屏设置」中开启锁屏联网补图。")
+                    Text("模拟导航沿高德真实路线以选定速度跑完全程，圆屏同步显示。")
                         .font(.footnote).foregroundColor(.secondary)
                 }
             }
@@ -162,11 +194,9 @@ struct ContentView: View {
             }
 
             if !router.recent.isEmpty {
-                Section("最近去过 / 路线历史") {
+                Section("最近去过") {
                     ForEach(router.recent, id: \.self) { name in
-                        Button {
-                            router.search(name)
-                        } label: {
+                        Button { router.query = name; router.search(name) } label: {
                             HStack {
                                 Image(systemName: "clock.arrow.circlepath").foregroundColor(.secondary)
                                 Text(name)
@@ -178,22 +208,28 @@ struct ContentView: View {
             }
 
             if !router.steps.isEmpty {
-                Section("路线步骤（已下发圆屏）") {
+                Section("路线信息") {
                     ForEach(router.steps, id: \.self) { Text($0).font(.caption) }
-                    Button("结束导航", role: .destructive) { router.end() }
                 }
             }
 
             Section {
-                TextField("高德 Key（可选，留空用系统地图）", text: $router.amapKey).font(.caption)
                 Text(router.status).font(.footnote).foregroundColor(.secondary)
             }
         }
+        .sheet(isPresented: $showKeySetup) { KeySetupView() }
     }
 
     // MARK: - 胎压页（自动监测 + 调试）
     private var tpmsTab: some View {
         Form {
+            if sync.tpmsAlert {
+                Section {
+                    Label("圆屏报告胎压危险报警", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundColor(.red)
+                    Button("确认并清除提示") { sync.tpmsAlert = false }.buttonStyle(.plain)
+                }
+            }
             Section("连接状态") {
                 Label("圆屏自行扫描 BLE 广播型胎压传感器", systemImage: "tire")
                 Text("圆屏胎压卡片下方显示「胎压传感器已连接 / 等待胎压传感器」与「手机已连接小圆屏 / 手机未连接」。")
@@ -205,8 +241,9 @@ struct ContentView: View {
             }
             Section("调试（验证用）") {
                 Button("模拟危险报警（验证自动跳转）") { ble.send("#TP,155,2,235,0") }
-                    .foregroundColor(.red)
+                    .foregroundColor(.red).buttonStyle(.plain)
                 Button("恢复正常") { ble.send("#TP,240,0,235,0") }
+                    .buttonStyle(.plain)
             }
         }
     }
@@ -225,12 +262,14 @@ struct ContentView: View {
                 Text("圆屏经蓝牙 AMS 直读 iPhone 正在播放（网易云 / QQ 音乐等），歌名、歌手、封面、歌词自动同步，App 不显示音乐界面。")
                     .font(.footnote).foregroundColor(.secondary)
                 Button("重新拉取歌曲信息") { ble.send("#AMS?") }
+                    .buttonStyle(.plain)
             }
             Section("天气 · 自动同步") {
                 Label(sync.weatherStatus, systemImage: "cloud.sun")
                 Text("按手机定位取实时天气，圆屏显示动态背景，App 不单独显示天气页。")
                     .font(.footnote).foregroundColor(.secondary)
                 Button("立即刷新天气") { sync.fetchWeather() }
+                    .buttonStyle(.plain)
             }
             Section("调试") {
                 Toggle("通信日志", isOn: $showLog)
