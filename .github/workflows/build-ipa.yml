@@ -32,7 +32,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "${{ steps.locate.outputs.dir }}"
-          pod install --repo-update
+          # 用锁定的高德版本（已在老版编译验证），不要 --repo-update
+          pod install
 
       - name: Build unsigned app
         env:
