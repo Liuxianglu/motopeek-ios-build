@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var tab = 0
     @State private var showLog = false
     @State private var showKeySetup = false
+    @State private var showWeatherKey = false
 
     var body: some View {
         NavigationStack {
@@ -218,6 +219,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showKeySetup) { KeySetupView() }
+        .sheet(isPresented: $showWeatherKey) { WeatherKeyView() }
     }
 
     // MARK: - 胎压页（自动监测 + 调试）
@@ -264,10 +266,12 @@ struct ContentView: View {
                 Button("重新拉取歌曲信息") { ble.send("#AMS?") }
                     .buttonStyle(.plain)
             }
-            Section("天气 · 自动同步") {
+            Section("天气 · MotoNav 同款（需和风 KEY）") {
                 Label(sync.weatherStatus, systemImage: "cloud.sun")
-                Text("按手机定位取实时天气，圆屏显示动态背景，App 不单独显示天气页。")
+                Text("圆屏天气页为黑色矢量风格，数据来自和风天气，按手机定位取实况+逐小时预报。")
                     .font(.footnote).foregroundColor(.secondary)
+                Button(QWeather.shared.configured ? "配置天气 KEY（已配置）" : "配置天气 KEY（必填）") { showWeatherKey = true }
+                    .buttonStyle(.plain)
                 Button("立即刷新天气") { sync.fetchWeather() }
                     .buttonStyle(.plain)
             }
