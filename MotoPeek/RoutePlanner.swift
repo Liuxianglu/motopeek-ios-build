@@ -110,7 +110,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     private func rebuildSearchAPI() {
         searchAPI?.delegate = nil
-        let api = AMapSearchAPI()
+        guard let api = AMapSearchAPI() else { return }
         if let d = (searchCb as AnyObject) as? AMapSearchDelegate { api.delegate = d }
         searchAPI = api
     }
