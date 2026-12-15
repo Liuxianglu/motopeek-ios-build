@@ -2,9 +2,8 @@ import SwiftUI
 import AMapFoundationKit
 import AMapNaviKit
 import AMapSearchKit
-#if canImport(MAMapKit)
-import MAMapKit
-#endif
+// MAMapView 等地图符号由 Objective-C 桥接头暴露（见 MotoPeek-Bridging-Header.h），
+// 不 import MAMapKit module，避免 addOverlay 等 API 被 Swift 改名。
 
 /// 高德导航界面创建时会读 UIApplication.delegate.window 判断刘海屏；
 /// SwiftUI 默认 AppDelegate 没有 window，会崩，所以补一个返回当前窗口的 AppDelegate。
