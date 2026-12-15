@@ -11,7 +11,9 @@ workflows:
         script: |
           set -euo pipefail
           cd "$CM_BUILD_DIR"
-          pod install --repo-update
+          # 用锁定的高德版本（AMapFoundation 1.8.2 / Navi 10.1.600 / Search 9.7.5）
+          # 这个组合已在老版 MotoNav 编译验证；--repo-update 会拉到新版导致桥接头头文件找不到。
+          pod install
       - name: Build unsigned app
         script: |
           set -euo pipefail
