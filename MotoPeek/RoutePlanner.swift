@@ -7,9 +7,7 @@ import ObjectiveC
 import AMapFoundationKit
 import AMapNaviKit
 import AMapSearchKit
-#if canImport(MAMapKit)
-import MAMapKit
-#endif
+// 地图符号(MAMapView 等)由 Objective-C 桥接头暴露，不 import MAMapKit module。
 
 // MotoPeek 导航（高德 SDK 版）
 // 参考老版 New-MotoNav 的成熟实现，替换为高德 iOS SDK：
