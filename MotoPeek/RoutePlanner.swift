@@ -399,7 +399,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                       let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let route = (j["route"] as? [String: Any]),
                       let paths = route["paths"] as? [[String: Any]],
-                      let p = paths.first else { self.plan(hit); return }
+                      let p = paths.first else { self?.plan(hit); return }
                 let distance = Double(p["distance"] as? String ?? "0") ?? 0
                 let duration = Double(p["duration"] as? String ?? "0") ?? 0
                 let steps = p["steps"] as? [[String: Any]] ?? []
