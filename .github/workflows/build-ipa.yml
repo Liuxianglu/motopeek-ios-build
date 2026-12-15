@@ -1,6 +1,6 @@
-name: Build MotoPeek IPA (unsigned)
+name: Build MotoPeek IPA (unsigned, Amap SDK)
 
-# 云端免费 Mac 环境编译，产出未签名 IPA（与你截图里 MotoNav 那个同类型）。
+# 云端免费 Mac 环境编译，产出未签名 IPA（高德 SDK 版，需 CocoaPods）。
 # 触发方式：push 到任意分支，或在 Actions 页面手动点 Run workflow。
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -26,16 +26,23 @@ jobs:
           set -euo pipefail
           PROJ=$(find "$GITHUB_WORKSPACE" -name "MotoPeek.xcodeproj" -type d | head -n1)
           if [ -z "$PROJ" ]; then echo "::error::找不到 MotoPeek.xcodeproj"; exit 1; fi
-          echo "proj=$PROJ" >> "$GITHUB_OUTPUT"
+          echo "dir=$(dirname "$PROJ")" >> "$GITHUB_OUTPUT"
+
+      - name: Install CocoaPods
+        run: |
+          set -euo pipefail
+          cd "${{ steps.locate.outputs.dir }}"
+          pod install --repo-update
 
       - name: Build unsigned app
         env:
-          PROJ: ${{ steps.locate.outputs.proj }}
+          PROJDIR: ${{ steps.locate.outputs.dir }}
         run: |
           set -euo pipefail
           DERIVED="$RUNNER_TEMP/DerivedData"
+          cd "$PROJDIR"
           xcodebuild \
-            -project "$PROJ" \
+            -workspace MotoPeek.xcworkspace \
             -scheme MotoPeek \
             -destination 'generic/platform=iOS' \
             -configuration Release \
