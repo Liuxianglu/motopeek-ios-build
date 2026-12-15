@@ -21,8 +21,10 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var rxChar: CBCharacteristic?
-    private var pending: [Data] = []
+    private var pending: [Data] = []          // 命令队列（导航等优先命令）
+    private var coverPending: [Data] = []     // 封面二进制包低优先级队列，避免饿死导航
     private var sending = false
+    private var sendTimeout: Timer?           // 防止 peripheralIsReady 回调丢失导致永久卡死
     private var clockTimer: Timer?
 
     override init() {
@@ -41,9 +43,20 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         switch c.state {
         case .poweredOn:
-            status = "搜索 MotoPeek…"
-            c.scanForPeripherals(withServices: [serviceUUID],
-                                 options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+            // 圆屏可能已被系统作为 HID 设备连接（系统蓝牙显示已连接），此时不再广播，
+            // 单靠扫描找不到。先取回系统已连接的外设直接连上，找不到再扫描。
+            let connected = c.retrieveConnectedPeripherals(withServices: [serviceUUID])
+            if let p = connected.first {
+                status = "连接中…"
+                peripheral = p
+                p.delegate = self
+                c.connect(p, options: nil)
+                note("恢复系统已连接的外设")
+            } else {
+                status = "搜索 MotoPeek…"
+                c.scanForPeripherals(withServices: [serviceUUID],
+                                     options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+            }
         case .poweredOff: status = "蓝牙已关闭"
         case .unauthorized: status = "未授权蓝牙权限"
         default: status = "蓝牙不可用"
@@ -70,9 +83,22 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         status = "已断开，重新搜索…"
         rxChar = nil
         peripheral = nil
+        // 断线时清空发送状态：否则残留 sending=true 会让重连后所有命令卡死
+        clearSendTimeout()
+        sending = false
+        pending.removeAll()
+        coverPending.removeAll()
         clockTimer?.invalidate()
-        c.scanForPeripherals(withServices: [serviceUUID],
-                             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        // 重连同样先查系统已连接设备，避免 HID 已连接导致扫描不到
+        let connected = c.retrieveConnectedPeripherals(withServices: [serviceUUID])
+        if let restored = connected.first {
+            peripheral = restored
+            restored.delegate = self
+            c.connect(restored, options: nil)
+        } else {
+            c.scanForPeripherals(withServices: [serviceUUID],
+                                 options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        }
     }
 
     func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
@@ -92,9 +118,11 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             if ch.uuid == rxUUID { rxChar = ch }
             if ch.uuid == txUUID { p.setNotifyValue(true, for: ch) }
         }
-        connected = rxChar != nil
+        connected = rxChar != nil && p.state == .connected
         status = connected ? "已连接 MotoPeek" : "特征未找到"
         if connected {
+            sending = false
+            pump()
             syncClock()
             clockTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
                 self?.syncClock()
@@ -115,22 +143,65 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     }
 
     func peripheralIsReady(toSendWriteWithoutResponse p: CBPeripheral) {
+        guard p === peripheral else { return }
+        clearSendTimeout()
         sending = false
         pump()
     }
 
     // MARK: - 发送
+    // 关键：CoreBluetooth 只有在 canSendWriteWithoutResponse 为 false（内部缓冲满）时
+    // 才会回调 peripheralIsReady。若缓冲一直有空间，该回调永远不来，原实现会把
+    // sending 永久卡在 true，导致除第一条外的所有命令（尤其导航）永远发不出去。
     private func pump() {
-        guard connected, let ch = rxChar, !sending, !pending.isEmpty else { return }
-        let d = pending.removeFirst()
-        sending = true
-        peripheral?.writeValue(d, for: ch, type: .withoutResponse)
+        guard connected, let ch = rxChar, let p = peripheral, !sending else { return }
+        // 优先发命令队列，其次封面包（封面永远不阻塞导航）
+        let d: Data
+        if !pending.isEmpty { d = pending.removeFirst() }
+        else if !coverPending.isEmpty { d = coverPending.removeFirst() }
+        else { return }
+
+        if p.canSendWriteWithoutResponse {
+            // 缓冲有空间，直接写。写完是否置 sending 取决于此刻缓冲是否已满：
+            // 若仍可写，保持 sending=false 让后续命令连续发出，不等待不会来的回调。
+            p.writeValue(d, for: ch, type: .withoutResponse)
+            if p.canSendWriteWithoutResponse {
+                sending = false
+            } else {
+                sending = true
+                armSendTimeout()
+            }
+        } else {
+            // 缓冲满：入队首，等 peripheralIsReady 再发
+            pending.insert(d, at: 0)
+            sending = true
+            armSendTimeout()
+        }
     }
 
-    func send(_ text: String) {
-        guard connected else { note("未连接，丢弃: \(text)"); return }
+    private func armSendTimeout() {
+        clearSendTimeout()
+        sendTimeout = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            // 回调丢失兜底：强制放行，避免队列永久死锁
+            self.sending = false
+            self.pump()
+        }
+    }
+    private func clearSendTimeout() {
+        sendTimeout?.invalidate()
+        sendTimeout = nil
+    }
+
+    @discardableResult
+    func send(_ text: String) -> Bool {
+        guard connected, rxChar != nil else {
+            note("未连接，丢弃: \(text)")
+            return false
+        }
         pending.append((text + "\n").data(using: .utf8)!)
         pump()
+        return true
     }
 
     func syncClock() {
@@ -155,15 +226,18 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
         let chunk = 100
         var off = 0
+        var coverChunks: [Data] = []
         while off < total {
             let n = min(chunk, total - off)
             var p = Data([0x56, UInt8(off & 0xff), UInt8(off >> 8),
                           UInt8(n & 0xff), UInt8(n >> 8)])
             p.append(contentsOf: pixels[off * 2..<(off + n) * 2])
-            pending.append(p)
+            coverChunks.append(p)
             off += n
         }
-        note("封面已排队 \(total / chunk) 包")
+        // 封面包进低优先级队列，排在导航等命令之后，避免 400 包饿死导航
+        coverPending = coverChunks
+        note("封面已排队 \(coverChunks.count) 包")
         pump()
     }
 
