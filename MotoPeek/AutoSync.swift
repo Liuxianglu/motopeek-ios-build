@@ -1,5 +1,6 @@
 import Foundation
 import MediaPlayer
+import AVFoundation
 import CoreLocation
 import UIKit
 
@@ -33,6 +34,11 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var amsAt: Date = Date()     // 收到 PlaybackInfo 的时刻，用于推算进度
     private var amsRate: Double = 1
     private var amsElapsed: Double = 0
+    // 系统音量滑块：必须持有持久的 MPVolumeView 实例并从其 subviews 取 UISlider。
+    // 之前每次都新建 MPVolumeView() 再取 subviews，实例未加入视图层级时拿不到滑块，
+    // 导致圆屏 +/- 音量键"按了没反应"。
+    private let volumeView = MPVolumeView(frame: .zero)
+    private var volumeSlider: UISlider?
 
     func start() {
         MPMediaLibrary.requestAuthorization { _ in }
@@ -50,7 +56,24 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         ble.onAmsFrame = { [weak self] d in self?.onAmsFrame(d) }
         // AMS 歌词按 250ms 推进（与圆屏 A6 进度独立，仅在歌词行变化时推送）
         lyricTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.pushAmsLyrics() }
+        setupVolumeSlider()
         tickMusic()
+    }
+
+    /// 把持久 MPVolumeView 挂到当前 keyWindow（放到可视区外），拿到系统音量滑块。
+    /// MPVolumeView 只有在视图层级里才会创建内部 UISlider。
+    private func setupVolumeSlider() {
+        func attach() {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let win = scenes.flatMap { $0.windows }.first { $0.isKeyWindow } ?? scenes.flatMap { $0.windows }.first
+            guard let w = win else { return }
+            self.volumeView.frame = CGRect(x: -1000, y: -1000, width: 1, height: 1)
+            self.volumeView.isHidden = true
+            if self.volumeView.superview == nil { w.addSubview(self.volumeView) }
+            self.volumeSlider = self.volumeView.subviews.first { $0 is UISlider } as? UISlider
+        }
+        if Thread.isMainThread { attach() }
+        else { DispatchQueue.main.async(execute: attach) }
     }
 
     // MARK: - AMS 零操作音乐同步（圆屏读 iPhone 正在播放 → 本 App 补封面/歌词）
@@ -230,9 +253,33 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
         default:
             if s.hasPrefix("T,M,V,"), let v = Int(s.dropFirst(6)) {
-                MPVolumeView().subviews.compactMap { $0 as? UISlider }.first?.value = Float(v) / 100
+                setSystemVolume(v)
             }
         }
+    }
+
+    /// 圆屏 +/- 调系统媒体音量。用持久 slider； headphones 同样走系统媒体音量。
+    private func setSystemVolume(_ value: Int) {
+        let v = Float(max(0, min(100, value))) / 100
+        func apply() {
+            if volumeSlider == nil { setupVolumeSlider() }
+            if let sl = volumeSlider {
+                sl.setValue(v, animated: false)
+                sl.sendActions(for: .valueChanged)   // 确保 MPVolumeView 真正写入系统音量
+            } else {
+                // 兜底：KVC 取系统滑块（部分 iOS 版本 subviews 里拿不到时）
+                let vv = MPVolumeView(frame: .zero)
+                if let sl = vv.value(forKey: "systemVolumeSlider") as? UISlider {
+                    sl.setValue(v, animated: false)
+                    sl.sendActions(for: .valueChanged)
+                }
+            }
+            // 回读真实音量给圆屏，保证显示与实际一致
+            let actual = Int((AVAudioSession.sharedInstance().outputVolume) * 100)
+            ble.send("#VOL,\(actual)")
+        }
+        if Thread.isMainThread { apply() }
+        else { DispatchQueue.main.async(execute: apply) }
     }
 
     // MARK: - 天气自动同步（定位 + Open-Meteo，免 Key）
