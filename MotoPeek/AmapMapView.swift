@@ -1,9 +1,9 @@
 import SwiftUI
 import CoreLocation
 import ObjectiveC
-#if canImport(MAMapKit)
-import MAMapKit
-#endif
+// 高德地图符号全部经 Objective-C 桥接头暴露（见 MotoPeek-Bridging-Header.h）。
+// 不 import MAMapKit module：老版 MotoNav 已验证——import module 会把 addOverlay 等
+// 旧 API 改名为 add(_:)，导致编译失败；走桥接头则用稳定的 ObjC 方法名。
 
 /// App 内嵌高德地图：显示当前位置、规划路线折线、目的地大头针。
 /// 只在填了高德 Key 后可用；没 Key 时上层显示占位提示，不创建地图。
@@ -11,41 +11,48 @@ struct AmapMapView: UIViewRepresentable {
     @ObservedObject var router: RoutePlanner
 
     func makeUIView(context: Context) -> MAMapView {
-        let map = MAMapView(frame: .zero)
-        map.showsUserLocation = true
-        map.isRotateEnabled = false
-        map.delegate = context.coordinator.asDelegate
-        map.zoomLevel = 14
-        return map
+        let m = MAMapView(frame: .zero)
+        m.mapType = .standardNight
+        m.showsUserLocation = true
+        m.isZoomEnabled = true
+        m.isScrollEnabled = true
+        m.isRotateEnabled = false
+        m.showsCompass = false
+        m.delegate = context.coordinator.asDelegate
+        m.zoomLevel = 14
+        return m
     }
 
-    func updateUIView(_ map: MAMapView, context: Context) {
+    func updateUIView(_ m: MAMapView, context: Context) {
         // 内容没变就不重画
         let key = router.mapCoords.map { "\($0.latitude),\($0.longitude)" }.joined(separator: ",")
             + "|\(router.destCoord.map { "\($0.latitude),\($0.longitude)" } ?? "")"
         if context.coordinator.key == key { return }
         context.coordinator.key = key
 
-        if let old = map.overlays { map.removeOverlays(old) }
-        let oldPins = (map.annotations ?? []).compactMap { $0 as? MAPointAnnotation }
-        if !oldPins.isEmpty { map.removeAnnotations(oldPins) }
+        if let old = m.overlays { m.removeOverlays(old) }
+        let oldPins = (m.annotations ?? []).compactMap { $0 as? MAPointAnnotation }
+        if !oldPins.isEmpty { m.removeAnnotations(oldPins) }
 
+        // 路线折线（走桥接头老 API：复数 addOverlays）
+        var lines: [MAPolyline] = []
         if router.mapCoords.count >= 2 {
             var c = router.mapCoords
-            if let poly = MAPolyline(coordinates: &c, count: UInt(c.count)) {
-                map.addOverlay(poly)
-                map.showOverlays([poly], edgePadding: UIEdgeInsets(top: 30, left: 30, bottom: 30, right: 30), animated: false)
-            }
+            if let l = MAPolyline(coordinates: &c, count: UInt(c.count)) { lines.append(l) }
+        }
+        if !lines.isEmpty {
+            m.addOverlays(lines)
+            m.showOverlays(lines, edgePadding: UIEdgeInsets(top: 30, left: 30, bottom: 30, right: 30), animated: false)
         } else if let c = router.myCoord {
-            map.setCenter(c, animated: false)
+            m.setCenter(c, animated: false)
         }
 
-        if let dest = router.destCoord {
-            let pin = MAPointAnnotation()
-            pin.coordinate = dest
-            pin.title = "目的地"
-            map.addAnnotation(pin)
+        // 目的地红色大头针（复数 addAnnotations）
+        var pins: [MAPointAnnotation] = []
+        if let d = router.destCoord {
+            let a = MAPointAnnotation(); a.coordinate = d; a.title = "目的地"; pins.append(a)
         }
+        if !pins.isEmpty { m.addAnnotations(pins) }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -59,10 +66,11 @@ struct AmapMapView: UIViewRepresentable {
         /// 大头针：目的地红色大头针；自己的位置用地图默认蓝点
         @objc(mapView:viewForAnnotation:)
         func annotationView(_ m: MAMapView, annotation: MAAnnotation) -> MAAnnotationView? {
-            guard annotation is MAPointAnnotation else { return nil }
+            guard let a = annotation as? MAPointAnnotation else { return nil }
             let id = "pin"
             let v = (m.dequeueReusableAnnotationView(withIdentifier: id) as? MAPinAnnotationView)
-                ?? MAPinAnnotationView(annotation: annotation, reuseIdentifier: id)
+                ?? MAPinAnnotationView(annotation: a, reuseIdentifier: id)
+            v?.annotation = a
             v?.pinColor = .red
             v?.canShowCallout = false
             return v
