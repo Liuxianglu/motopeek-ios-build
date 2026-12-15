@@ -11,6 +11,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var musicStatus = "等待播放"
     @Published var weatherStatus = "等待定位"
     @Published var sourceNote = ""
+    @Published var tpmsAlert = false        // 圆屏胎压危险报警回执
 
     private let ble = BleLink.shared
     private let loc = CLLocationManager()
@@ -19,8 +20,12 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var weatherTimer: Timer?
     private var lyricTimer: Timer?
     private var lyricLines: [(Double, String)] = []
+    private var lyricKey = ""            // 歌词归属的曲目 key，切歌时立即失效
+    private var lyricReady = false       // 当前曲目歌词是否已成功拉取
     private var lastKey = ""
     private var lastCoord: CLLocationCoordinate2D?
+    // 定位失败时的兜底坐标（北京），保证"立即刷新天气"一定能推数据给圆屏
+    private let fallbackCoord = CLLocationCoordinate2D(latitude: 39.9042, longitude: 116.4074)
 
     // AMS（圆屏读 iPhone 正在播放，网易云等第三方播放器零操作）
     private var ams = AMSMetadata()
@@ -88,7 +93,9 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     private func pushAmsLyrics() {
-        guard !ams.title.isEmpty, !lyricLines.isEmpty else { return }
+        guard !ams.title.isEmpty else { return }
+        // 只推送属于当前曲目且已成功拉取的歌词；切歌后旧歌词不再推送
+        guard lyricReady, lyricKey == (ams.title + "|" + ams.artist), !lyricLines.isEmpty else { return }
         let t = currentAmsPosition()
         var idx = 0
         for (i, l) in lyricLines.enumerated() where l.0 <= t { idx = i }
@@ -134,6 +141,13 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func pushTrack(title: String, artist: String, artwork: UIImage?) {
         ble.send("#MT,\(title)")
         ble.send("#MA,\(artist)")
+        // 切歌：旧歌词立即作废并清空圆屏显示，避免"歌名变了歌词不变"
+        // lyricKey 先置为当前歌曲 key，歌词尚未就绪时与 lyricLines 空值配合不推送
+        lyricKey = title + "|" + artist
+        lyricLines = []
+        lyricReady = false
+        ble.send("#LY1,")
+        ble.send("#LY2,")
         if let img = artwork { ble.sendCover(img) }
         else { fetchCover(title: title, artist: artist) }
         fetchLyrics(title: title, artist: artist)
@@ -158,9 +172,11 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     private func fetchLyrics(title: String, artist: String) {
+        let key = title + "|" + artist
         let url = URL(string: "https://lrclib.net/api/search?track_name=\(enc(title))&artist_name=\(enc(artist))")
         guard let url else { return }
         URLSession.shared.dataTask(with: url) { [weak self] d, _, _ in
+            guard let self = self else { return }
             guard let d = d,
                   let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]],
                   let first = arr.first,
@@ -178,7 +194,13 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
                     lines.append((Double(lines.count) * 4, s))
                 }
             }
-            DispatchQueue.main.async { self?.lyricLines = lines.filter { !$0.1.isEmpty } }
+            let cleaned = lines.filter { !$0.1.isEmpty }
+            DispatchQueue.main.async {
+                // 只有仍属于当前曲目时才落地，防止慢响应把旧歌词覆盖回来
+                guard self.lyricKey == key else { return }
+                self.lyricLines = cleaned
+                self.lyricReady = !cleaned.isEmpty
+            }
         }.resume()
     }
 
@@ -197,6 +219,9 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         // AMS 模式下圆屏已直接经 HID/AMS 控制当前播放器，App 不重复转发切歌/暂停
         let amsDrives = ams.ready && !ams.title.isEmpty
         switch s {
+        case "T,TPMS,ALERT":
+            // 固件确认胎压危险：记录状态，供胎压页显示醒目提示（圆屏已本地鸣叫跳页）
+            tpmsAlert = true
         case "T,M,P": if !amsDrives { player.skipToPreviousItem() }
         case "T,M,N": if !amsDrives { player.skipToNextItem() }
         case "T,M,T":
@@ -241,7 +266,15 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func fetchWeather() {
-        guard let c = lastCoord else { return }
+        // 没有定位结果时先重新请求定位，同时用兜底坐标拉一次，避免按钮点了没反应
+        var c: CLLocationCoordinate2D
+        if let known = lastCoord {
+            c = known
+        } else {
+            loc.requestLocation()
+            c = fallbackCoord
+            weatherStatus = "定位中，先用默认城市天气"
+        }
         let u = "https://api.open-meteo.com/v1/forecast?latitude=\(c.latitude)&longitude=\(c.longitude)"
             + "&current=temperature_2m,relative_humidity_2m,weather_code"
             + "&hourly=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min"
