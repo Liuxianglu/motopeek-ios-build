@@ -124,7 +124,7 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         guard connected, let ch = rxChar, !sending, !pending.isEmpty else { return }
         let d = pending.removeFirst()
         sending = true
-        peripheral?.writeValue(d, for: ch, type: .writeWithoutResponse)
+        peripheral?.writeValue(d, for: ch, type: .withoutResponse)
     }
 
     func send(_ text: String) {
