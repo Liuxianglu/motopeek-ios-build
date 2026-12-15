@@ -645,13 +645,15 @@ function tpmsScreen(){
  if(alertOn)text('!! TIRE ALERT !!',233,26,15,C.red);
  [[58,'FRONT','前轮',S.front,fa],[240,'REAR','后轮',S.rear,ra]].forEach(([x,label,zh,bar,a])=>{
   const c=cc(a);
+  // 未连接传感器时胎压直接显示 0（与固件一致）
+  const dispBar=(sensorLinked||phoneLinked)?bar:0;
   cx.fillStyle='#151c14';cx.strokeStyle=c;cx.lineWidth=2;cx.beginPath();cx.roundRect(x,246,168,108,10);cx.fill();cx.stroke();
   text(zh,x+10,254,11,'#c8d1c2','left');text(label,x+158,254,11,c,'right');
-  text(bar.toFixed(2),x+10,278,30,c,'left','700');text('bar',x+86,294,11,'#8a8e9d','left');
+  text(dispBar.toFixed(2),x+10,278,30,c,'left','700');text('bar',x+86,294,11,'#8a8e9d','left');
   text('--°C',x+10,330,11,'#8a8e9d','left');
   text(['正常','偏低','危险','离线'][a],x+158,330,11,c,'right');
   cx.fillStyle='#222';cx.fillRect(x+10,344,148,3);
-  cx.fillStyle=(a===2&&alertOn&&Date.now()%1000<500)?'#222':c;cx.fillRect(x+10,344,148*Math.min(1,bar/3.2),3);
+  cx.fillStyle=(a===2&&alertOn&&Date.now()%1000<500)?'#222':c;cx.fillRect(x+10,344,148*Math.min(1,dispBar/3.2),3);
  });
  if(alertOn)text('点击屏幕静音',233,368,13,C.amber);
  // 两路连接状态移至下方，替代原「前后轮胎压正常」
