@@ -282,7 +282,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         else { DispatchQueue.main.async(execute: apply) }
     }
 
-    // MARK: - 天气自动同步（定位 + Open-Meteo，免 Key）
+    // MARK: - 天气自动同步（定位 + 和风天气 QWeather，需配置 Key）
     func locationManager(_ m: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         lastCoord = locations.last?.coordinate
         fetchWeather()
@@ -313,40 +313,20 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func fetchWeather() {
-        // 没有定位结果时先重新请求定位，同时用兜底坐标拉一次，避免按钮点了没反应
+        // 圆屏天气页已换成 MotoNav 同款黑底矢量风格，数据源改为和风天气 QWeather。
+        // 没配 Key 时 QWeather 会推一条提示到圆屏；有 Key 时按定位取实况+逐小时推送。
         var c: CLLocationCoordinate2D
         if let known = lastCoord {
             c = known
         } else {
             loc.requestLocation()
             c = fallbackCoord
-            weatherStatus = "定位中，先用默认城市天气"
         }
-        let u = "https://api.open-meteo.com/v1/forecast?latitude=\(c.latitude)&longitude=\(c.longitude)"
-            + "&current=temperature_2m,relative_humidity_2m,weather_code"
-            + "&hourly=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min"
-            + "&forecast_days=2&timezone=auto"
-        guard let url = URL(string: u) else { return }
-        URLSession.shared.dataTask(with: url) { [weak self] d, _, e in
-            guard let self, let d,
-                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                  let cur = j["current"] as? [String: Any],
-                  let daily = j["daily"] as? [String: Any],
-                  let hourly = j["hourly"] as? [String: Any] else {
-                DispatchQueue.main.async { self?.weatherStatus = "天气获取失败" }
-                return
-            }
-            let temp = Int((cur["temperature_2m"] as? Double ?? 0).rounded())
-            let rh = Int(cur["relative_humidity_2m"] as? Double ?? 0)
-            let code = Int(cur["weather_code"] as? Double ?? 0)
-            let hi = Int((daily["temperature_2m_max"] as? [Double])?.first?.rounded() ?? Double(temp))
-            let lo = Int((daily["temperature_2m_min"] as? [Double])?.first?.rounded() ?? Double(temp))
-            let temps = (hourly["temperature_2m"] as? [Double] ?? []).prefix(6).map { Int($0.rounded()) }
-            DispatchQueue.main.async {
-                self.weatherStatus = "自动同步：\(temp)° \(self.wmoDesc(code))"
-                self.ble.send("#WX,当前位置,\(self.wmoDesc(code)),\(temp),\(hi),\(lo),\(rh),\(self.wmoIcon(code))")
-                if !temps.isEmpty { self.ble.send("#WXF,1," + temps.map(String.init).joined(separator: ",")) }
-            }
-        }.resume()
+        QWeather.shared.request(coord: c)
+        weatherStatus = QWeather.shared.displaySummary
+        // QWeather 异步完成后同步状态到 UI
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.weatherStatus = QWeather.shared.displaySummary
+        }
     }
 }
