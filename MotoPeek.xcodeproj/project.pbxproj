@@ -13,6 +13,7 @@
 		A10000000000000000000004 /* AutoSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000005 /* AutoSync.swift */; };
 		A10000000000000000000005 /* RoutePlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* RoutePlanner.swift */; };
 		A10000000000000000000006 /* AMSMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* AMSMetadata.swift */; };
+		A10000000000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -24,6 +25,7 @@
 		A20000000000000000000007 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A20000000000000000000008 /* AMSMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AMSMetadata.swift; sourceTree = "<group>"; };
 		A20000000000000000000004 /* MotoPeek.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MotoPeek.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000009 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -54,6 +56,7 @@
 				A20000000000000000000005 /* AutoSync.swift */,
 				A20000000000000000000006 /* RoutePlanner.swift */,
 				A20000000000000000000008 /* AMSMetadata.swift */,
+				A20000000000000000000009 /* Assets.xcassets */,
 				A20000000000000000000007 /* Info.plist */,
 			);
 			path = MotoPeek;
@@ -125,6 +128,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000007 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -195,9 +199,10 @@
 			};
 			name = Release;
 		};
-		A80000000000000000000003 /* Debug */ = {
+				A80000000000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
@@ -223,9 +228,10 @@
 			};
 			name = Debug;
 		};
-		A80000000000000000000004 /* Release */ = {
+				A80000000000000000000004 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
