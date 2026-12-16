@@ -32,6 +32,9 @@ struct ContentView: View {
                 }
             }
         }
+        // 天气 KEY -sheet 必须挂在整个页面最外层：按钮在「圆屏状态」Tab，
+        // 若把 sheet 挂在导航 Tab 上，TabView 只渲染当前 Tab 时该修饰符不在层级里，点击无反应。
+        .sheet(isPresented: $showWeatherKey) { WeatherKeyView() }
         .onAppear { sync.start() }
         .onOpenURL { url in
             guard url.scheme == "motopeek", url.host == "track",
@@ -219,7 +222,6 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showKeySetup) { KeySetupView() }
-        .sheet(isPresented: $showWeatherKey) { WeatherKeyView() }
     }
 
     // MARK: - 胎压页（自动监测 + 调试）
