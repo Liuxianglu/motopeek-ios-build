@@ -41,6 +41,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var volumeSlider: UISlider?
     // 手机系统音量（音量键 / 控制中心 / 耳机）变化 → 实时同步给圆屏显示
     private var volumeObservation: NSKeyValueObservation?
+    private var volumePollTimer: Timer?      // KVO 兜底：定时轮询系统音量
     private var lastReportedSystemVol: Int = -1
 
     func start() {
@@ -294,13 +295,21 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// 圆屏固件在「本地按键抑制期」内会忽略回显，故回环不会把圆屏自己的 +/- 覆盖掉。
     private func observeSystemVolume() {
         let session = AVAudioSession.sharedInstance()
-        // 确保音频会话激活，否则 outputVolume 的 KVO 在后台可能不触发
-        try? session.setCategory(.playback, mode: .default)
-        try? session.setActive(true)
+        // 不再 setCategory(.playback)+setActive：那会抢占音频会话、打断正在播放的网易云/QQ音乐，
+        // 而圆屏 AMS 直读正依赖这些第三方播放器继续播放。outputVolume 的 KVO 与轮询都不需要激活本 App 会话。
+        // 保险一：KVO 即时通知（前台、会话活跃时最灵敏）
         volumeObservation = session.observe(\.outputVolume, options: [.initial, .new]) { [weak self] _, change in
             guard let v = change.newValue else { return }
             let pct = Int((v * 100).rounded())
             DispatchQueue.main.async { self?.reportSystemVolumeToDevice(pct) }
+        }
+        // 保险二：0.5s 轮询兜底。iOS 上 KVO 在后台/会话未激活时常不触发，
+        // 轮询直接读 outputVolume，覆盖所有情况（物理键/控制中心/耳机）。reportSystemVolumeToDevice 内已去重，
+        // 两条路径不会重复推送；同一路也不额外增加蓝牙流量（值没变就被 guard 拦掉）。
+        volumePollTimer?.invalidate()
+        volumePollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            let pct = Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded())
+            self?.reportSystemVolumeToDevice(pct)
         }
     }
 
