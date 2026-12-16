@@ -87,7 +87,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // MARK: - AMS 零操作音乐同步（圆屏读 iPhone 正在播放 → 本 App 补封面/歌词）
     private func onAmsFrame(_ d: Data) {
-        let changed = ams.receive(d)
+        _ = ams.receive(d)
         guard ams.ready else {
             if !ams.summary.isEmpty { musicStatus = ams.summary }
             return
@@ -103,7 +103,11 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
 
         if !title.isEmpty {
             let key = title + "|" + artist
-            if key != amsKey || changed {
+            // 只有歌名/歌手真正变了才是切歌。原来写的 `|| changed` 是错的：
+            // changed 表示"任一 AMS 字段更新"（进度每秒、封面等都会触发），
+            // 导致每秒都当成切歌 → pushTrack 清空歌词并重拉 → 歌词永远定格在第一行，
+            // 唱到下一行也不会更新（表现为"歌词跟唱不同步/下面一行不变白"）。
+            if key != amsKey {
                 amsKey = key
                 musicStatus = "零操作同步：\(title) · \(artist)"
                 sourceNote = "来自 iPhone 正在播放（\(ams.player.isEmpty ? "系统媒体" : ams.player)）· 圆屏 AMS 直读"
