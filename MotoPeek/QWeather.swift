@@ -152,9 +152,13 @@ final class QWeather: ObservableObject {
 
     @MainActor private func fetch(_ loc: CLLocation, place: String, host: String, key: String, id: Int) async {
         let point = String(format: "%.2f/%.2f", locale: Locale(identifier: "en_US_POSIX"), loc.coordinate.latitude, loc.coordinate.longitude)
-        // 实况 + 逐小时（MotoNav 同款 v1 接口）
+        let location = String(format: "%.2f%%2C%.2f", locale: Locale(identifier: "en_US_POSIX"), loc.coordinate.longitude, loc.coordinate.latitude)
+        // 实况 + 逐小时 + 分钟降水 + 空气 + 预警（MotoNav 同款三页数据）
         let paths = ["/weather/v1/current/\(point)?lang=zh&localTime=true",
-                     "/weather/v1/hourly/\(point)?hours=6&lang=zh&localTime=true"]
+                     "/weather/v1/hourly/\(point)?hours=6&lang=zh&localTime=true",
+                     "/v7/minutely/5m?location=\(location)&lang=zh",
+                     "/airquality/v1/current/\(point)?lang=zh",
+                     "/weatheralert/v1/current/\(point)?lang=zh&localTime=true"]
         var results: [[String: Any]?] = []
         for path in paths {
             do {
@@ -162,13 +166,20 @@ final class QWeather: ObservableObject {
                 guard generation == id else { return }
                 results.append(json)
             } catch {
+                // 扩展接口（降水/空气/预警）失败不阻断主天气：补 nil 继续
+                // 实况(0)/逐小时(1) 失败才整体失败。
                 guard generation == id else { return }
-                busy = false; retryAt = Date().addingTimeInterval(30)
-                info = "天气获取失败：\(error.localizedDescription)"
-                ble.send("#WX,天气失败,请检查配置,0,0,0,0,2,")
-                return
+                if results.count < 2 {
+                    busy = false; retryAt = Date().addingTimeInterval(30)
+                    info = "天气获取失败：\(error.localizedDescription)"
+                    ble.send("#WX,天气失败,请检查配置,0,0,0,0,2,")
+                    return
+                }
+                results.append(nil)
             }
         }
+        // 兼容旧版：不足 5 项时补 nil，build 里按 nil 处理
+        while results.count < 5 { results.append(nil) }
         guard generation == id else { return }
         busy = false
         do { try build(results, place: place) }
@@ -215,7 +226,59 @@ final class QWeather: ObservableObject {
         for h in hours { w += ",\(h.hour),\(h.icon),\(h.temperature),\(h.probability)" }
         ble.send(w)
 
-        info = "\(place) \(text) \(Int(temp.rounded()))°；逐小时 \(hours.count) 个"
+        // ===== MotoNav 同款三页扩展数据 =====
+        // 分钟级降水（未来 2 小时，每 5 分钟一根，最多 24 根），单位 mm ×100
+        let rainSrc = r.count > 2 ? dict(r[2]) : [:]
+        let bars = (rainSrc["minutely"] as? [[String: Any]] ?? []).prefix(24).map { item -> Int in
+            guard let n = number(item["precip"]), n >= 0 else { return -1 }
+            return Int(min(9999, (n * 100).rounded()))
+        }
+        let rainAvailable = bars.contains { $0 >= 0 }
+        // 空气质量 AQI
+        let airSrc = r.count > 3 ? dict(r[3]) : [:]
+        let indexes = airSrc["indexes"] as? [[String: Any]] ?? []
+        let airIdx = indexes.first { $0["code"] as? String == "cn-mee" } ?? indexes.first ?? [:]
+        let aqi = integer(airIdx["aqi"])
+        // 气象预警（过滤已取消/过期）
+        let alertSrc = r.count > 4 ? dict(r[4]) : [:]
+        let alerts = (alertSrc["alerts"] as? [[String: Any]] ?? []).filter { a in
+            dict(a["messageType"])["code"] as? String != "cancel" &&
+            (QWeatherForecast.timestamp(a["expireTime"] as? String ?? "") ?? .distantFuture) > Date()
+        }
+        func severity(_ a: [String: Any]) -> Int {
+            ["minor": 1, "moderate": 2, "severe": 3, "extreme": 4][a["severity"] as? String ?? ""] ?? 1
+        }
+        let alertLevel = alerts.map { severity($0) }.max() ?? 0
+        // #WXR,aqi,预警数,等级,降水柱数,r0,r1,...
+        var wr = "#WXR,\(aqi),\(alerts.count),\(alertLevel),\(bars.count)"
+        for b in bars { wr += ",\(b)" }
+        ble.send(wr)
+
+        // 中文文本走 #WXE,<槽位>,<文字>：固件字库本地渲染
+        // 槽位 4=降水摘要，5=预警标题，1..3=预警描述/防御指南
+        // 半角逗号/换行会截断固件按逗号分帧，统一替换为全角/空格（与歌词 safeLyric 同理）
+        func wxSafe(_ s: String) -> String {
+            s.replacingOccurrences(of: ",", with: "，")
+             .replacingOccurrences(of: "\n", with: " ")
+             .replacingOccurrences(of: "\r", with: " ")
+        }
+        let rainSummary = rainSrc["summary"] as? String ?? "降水预报暂不可用"
+        ble.send("#WXE,4,\(wxSafe(rainSummary))")
+        if let top = alerts.max(by: { severity($0) < severity($1) }) {
+            let headline = top["headline"] as? String ?? "气象预警"
+            ble.send("#WXE,5,\(wxSafe(headline))")
+            let detailFields = [top["description"] as? String, top["instruction"] as? String].compactMap { $0 }
+            for (i, txt) in detailFields.prefix(3).enumerated() {
+                ble.send("#WXE,\(i + 1),\(wxSafe(String(txt.prefix(60))))")
+            }
+        } else {
+            ble.send("#WXE,5,当前位置暂无有效预警")
+        }
+        // 空气质量中文描述放槽位 0（主天气页底部也复用）
+        if let airName = airIdx["category"] as? String { ble.send("#WXE,0,空气质量 \(wxSafe(airName))") }
+
+        _ = rainAvailable
+        info = "\(place) \(text) \(Int(temp.rounded()))°；逐小时 \(hours.count)；预警 \(alerts.count)"
         lastAt = Date()
     }
 

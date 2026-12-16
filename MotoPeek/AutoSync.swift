@@ -39,6 +39,9 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     // 导致圆屏 +/- 音量键"按了没反应"。
     private let volumeView = MPVolumeView(frame: .zero)
     private var volumeSlider: UISlider?
+    // 手机系统音量（音量键 / 控制中心 / 耳机）变化 → 实时同步给圆屏显示
+    private var volumeObservation: NSKeyValueObservation?
+    private var lastReportedSystemVol: Int = -1
 
     func start() {
         MPMediaLibrary.requestAuthorization { _ in }
@@ -54,6 +57,9 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         MPRemoteCommandCenter.shared().previousTrackCommand.addTarget { _ in self.player.skipToPreviousItem(); return .success }
         ble.onNotify = { [weak self] s in self?.onDevice(s) }
         ble.onAmsFrame = { [weak self] d in self?.onAmsFrame(d) }
+        // 监听手机系统音量变化：按手机音量键 / 耳机调节时，实时回传圆屏同步显示。
+        // 之前只有「圆屏→手机」方向，手机→圆屏这一路完全没有，所以手机调音量圆屏不动。
+        observeSystemVolume()
         // AMS 歌词按 250ms 推进（与圆屏 A6 进度独立，仅在歌词行变化时推送）
         lyricTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.pushAmsLyrics() }
         setupVolumeSlider()
@@ -281,6 +287,29 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
                 setSystemVolume(v)
             }
         }
+    }
+
+    /// 手机系统音量变化 → 圆屏同步。用 KVO 监听 outputVolume，覆盖物理音量键、
+    /// 控制中心、耳机线控等所有系统级调节（这些都不经过本 App，之前圆屏收不到）。
+    /// 圆屏固件在「本地按键抑制期」内会忽略回显，故回环不会把圆屏自己的 +/- 覆盖掉。
+    private func observeSystemVolume() {
+        let session = AVAudioSession.sharedInstance()
+        // 确保音频会话激活，否则 outputVolume 的 KVO 在后台可能不触发
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
+        volumeObservation = session.observe(\.outputVolume, options: [.initial, .new]) { [weak self] _, change in
+            guard let v = change.newValue else { return }
+            let pct = Int((v * 100).rounded())
+            DispatchQueue.main.async { self?.reportSystemVolumeToDevice(pct) }
+        }
+    }
+
+    private func reportSystemVolumeToDevice(_ pct: Int) {
+        let v = max(0, min(100, pct))
+        // 去重：音量未真正变化时不刷屏，也避免与 setSystemVolume 的延迟回显互相打架
+        guard v != lastReportedSystemVol else { return }
+        lastReportedSystemVol = v
+        ble.send("#VOL,\(v)")
     }
 
     /// 圆屏 +/- 调系统媒体音量。圆屏发来的是「目标绝对音量 0~100」。

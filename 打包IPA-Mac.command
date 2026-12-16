@@ -30,7 +30,8 @@ if ! command -v pod >/dev/null 2>&1; then
   echo "未找到 CocoaPods，请先安装： sudo gem install cocoapods"
   exit 1
 fi
-pod install --repo-update
+# 用锁定的高德版本（已验证可编译），不要 --repo-update 拉到不兼容的新版
+pod install
 
 echo "▶ 编译未签名 App…"
 xcodebuild -workspace "$WORKSPACE" -scheme "$SCHEME" -configuration Release \
