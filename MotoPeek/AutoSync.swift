@@ -76,6 +76,15 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         else { DispatchQueue.main.async(execute: attach) }
     }
 
+    /// 圆屏歌词用逗号分隔字段（#LY1,<内容>），内容里的半角逗号会把它截断，
+    /// 中文歌词几乎都含逗号 → 大量歌词显示不全/空白。发送前替换成全角逗号（字库支持，视觉一致）。
+    private func safeLyric(_ s: String) -> String {
+        s.replacingOccurrences(of: ",", with: "，")
+         .replacingOccurrences(of: "\n", with: " ")
+         .replacingOccurrences(of: "\r", with: " ")
+         .trimmingCharacters(in: .whitespaces)
+    }
+
     // MARK: - AMS 零操作音乐同步（圆屏读 iPhone 正在播放 → 本 App 补封面/歌词）
     private func onAmsFrame(_ d: Data) {
         let changed = ams.receive(d)
@@ -122,8 +131,8 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         let t = currentAmsPosition()
         var idx = 0
         for (i, l) in lyricLines.enumerated() where l.0 <= t { idx = i }
-        let a = lyricLines[idx].1
-        let b = idx + 1 < lyricLines.count ? lyricLines[idx + 1].1 : ""
+        let a = safeLyric(lyricLines[idx].1)
+        let b = idx + 1 < lyricLines.count ? safeLyric(lyricLines[idx + 1].1) : ""
         ble.send("#LY1,\(a)")
         ble.send("#LY2,\(b)")
     }
@@ -201,28 +210,40 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         URLSession.shared.dataTask(with: url) { [weak self] d, _, _ in
             guard let self = self else { return }
             guard let d = d,
-                  let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]],
-                  let first = arr.first,
-                  let lrc = (first["syncedLyrics"] as? String) ?? (first["plainLyrics"] as? String) else { return }
+                  let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return }
+            // lrclib 常返回多条（翻唱/不同版本）。优先取带时间轴 syncedLyrics 的那条，
+            // 其次纯文本 plainLyrics；之前只取 arr.first 经常命中一个没歌词的条目 → "好多歌显示不了歌词"。
+            var picked: [String: Any]?
+            for cand in arr {
+                if let sy = cand["syncedLyrics"] as? String, !sy.isEmpty { picked = cand; break }
+            }
+            if picked == nil { picked = arr.first { ($0["plainLyrics"] as? String ?? "").isEmpty == false } }
+            guard let item = picked,
+                  let lrc = (item["syncedLyrics"] as? String).flatMap({ $0.isEmpty ? nil : $0 })
+                            ?? (item["plainLyrics"] as? String) else { return }
             var lines: [(Double, String)] = []
             for raw in lrc.split(separator: "\n") {
                 let s = String(raw)
                 if s.hasPrefix("["), let close = s.firstIndex(of: "]") {
                     let stamp = String(s[s.index(after: s.startIndex)..<close])
+                    // 兼容 [mm:ss.xx] 与 [mm:ss] 两种时间戳
                     let parts = stamp.split(separator: ":")
                     if parts.count == 2, let m = Double(parts[0]), let sec = Double(parts[1]) {
                         lines.append((m * 60 + sec, String(s[s.index(after: close)...]).trimmingCharacters(in: .whitespaces)))
                     }
-                } else if !s.isEmpty {
+                } else if !s.hasPrefix("[") && !s.isEmpty {
+                    // 跳过 [ar:..]/[ti:..] 等元数据行；纯文本歌词按 4 秒一行推进
                     lines.append((Double(lines.count) * 4, s))
                 }
             }
-            let cleaned = lines.filter { !$0.1.isEmpty }
+            // 按时间排序，去掉空行与重复的翻译行占位
+            let cleaned = lines.filter { !$0.1.isEmpty }.sorted { $0.0 < $1.0 }
             DispatchQueue.main.async {
                 // 只有仍属于当前曲目时才落地，防止慢响应把旧歌词覆盖回来
                 guard self.lyricKey == key else { return }
                 self.lyricLines = cleaned
                 self.lyricReady = !cleaned.isEmpty
+                if cleaned.isEmpty { self.musicStatus = "未找到歌词：\(self.ams.title)" }
             }
         }.resume()
     }
@@ -231,8 +252,8 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard !lyricLines.isEmpty else { return }
         var idx = 0
         for (i, l) in lyricLines.enumerated() where l.0 <= t { idx = i }
-        let a = lyricLines[idx].1
-        let b = idx + 1 < lyricLines.count ? lyricLines[idx + 1].1 : ""
+        let a = safeLyric(lyricLines[idx].1)
+        let b = idx + 1 < lyricLines.count ? safeLyric(lyricLines[idx + 1].1) : ""
         ble.send("#LY1,\(a)")
         ble.send("#LY2,\(b)")
     }
@@ -258,25 +279,39 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
 
-    /// 圆屏 +/- 调系统媒体音量。用持久 slider； headphones 同样走系统媒体音量。
-    private func setSystemVolume(_ value: Int) {
-        let v = Float(max(0, min(100, value))) / 100
+    /// 圆屏 +/- 调系统媒体音量。圆屏发来的是「目标绝对音量 0~100」。
+    /// 关键修复：不要立即把回读的旧 outputVolume 用 #VOL 发回圆屏——系统音量写入是异步的，
+    /// 立即回读拿到旧值会覆盖圆屏刚加的 5，导致"只能+5-5就按不动"。延迟回读并做目标保护。
+    private var lastVolTarget: Int = -1
+    private func setSystemVolume(_ targetValue: Int) {
         func apply() {
+            let target = max(0, min(100, targetValue))
+            lastVolTarget = target
+            let v = Float(target) / 100
+
+            // 写入系统音量：持久 slider 优先，KVC 兜底（耳机同样走系统媒体音量）
             if volumeSlider == nil { setupVolumeSlider() }
+            var wrote = false
             if let sl = volumeSlider {
                 sl.setValue(v, animated: false)
-                sl.sendActions(for: .valueChanged)   // 确保 MPVolumeView 真正写入系统音量
-            } else {
-                // 兜底：KVC 取系统滑块（部分 iOS 版本 subviews 里拿不到时）
-                let vv = MPVolumeView(frame: .zero)
-                if let sl = vv.value(forKey: "systemVolumeSlider") as? UISlider {
-                    sl.setValue(v, animated: false)
-                    sl.sendActions(for: .valueChanged)
-                }
+                sl.sendActions(for: .valueChanged)
+                wrote = true
+            } else if let sl = MPVolumeView(frame: .zero).value(forKey: "systemVolumeSlider") as? UISlider {
+                sl.setValue(v, animated: false)
+                sl.sendActions(for: .valueChanged)
+                wrote = true
             }
-            // 回读真实音量给圆屏，保证显示与实际一致
-            let actual = Int((AVAudioSession.sharedInstance().outputVolume) * 100)
-            ble.send("#VOL,\(actual)")
+            if !wrote { setupVolumeSlider() }
+
+            // 延迟 0.5s 等系统音量真正写入后再回读。回读若仍明显落后目标，说明写入被系统节流，
+            // 此时以目标值发回圆屏（保证连续点击每一次都生效），否则用真实回读值。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self else { return }
+                let actual = Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded())
+                let stale = self.lastVolTarget < 0 || abs(actual - self.lastVolTarget) > 8
+                let instant = self.lastVolTarget < 0 ? actual : self.lastVolTarget
+                self.ble.send("#VOL,\(stale ? instant : actual)")
+            }
         }
         if Thread.isMainThread { apply() }
         else { DispatchQueue.main.async(execute: apply) }
