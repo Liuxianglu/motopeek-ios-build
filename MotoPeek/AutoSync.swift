@@ -271,18 +271,20 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // 圆屏媒体键（T,M,P / T,M,N / T,M,T / T,M,V,n）
     private func onDevice(_ s: String) {
-        // AMS 模式下圆屏已直接经 HID/AMS 控制当前播放器，App 不重复转发切歌/暂停
-        let amsDrives = ams.ready && !ams.title.isEmpty
+        // 【关键修复】不要因为 AMS 有歌名就跳过圆屏的切歌/暂停命令。
+        // 固件 hidMediaKey() 是三选一：HID 就绪→发 HID；否则 AMS control；两者都不可用才回退发 T,M,x。
+        // 所以 App 收到 T,M,x 本身就说明固件那条路没走通，App 必须兜底执行——否则
+        // "固件以为 App 执行、App 以为固件执行"互相甩锅，切歌键一个都按不动。
+        // 原先 `let amsDrives = ams.ready && !ams.title.isEmpty` + `if !amsDrives` 正是这个死锁。
+        // 重复控制风险不存在：固件 HID 成功时根本不发 T,M,x（只走一条通道）。
         switch s {
         case "T,TPMS,ALERT":
             // 固件确认胎压危险：记录状态，供胎压页显示醒目提示（圆屏已本地鸣叫跳页）
             tpmsAlert = true
-        case "T,M,P": if !amsDrives { player.skipToPreviousItem() }
-        case "T,M,N": if !amsDrives { player.skipToNextItem() }
+        case "T,M,P": player.skipToPreviousItem()
+        case "T,M,N": player.skipToNextItem()
         case "T,M,T":
-            if !amsDrives {
-                if player.playbackState == .playing { player.pause() } else { player.play() }
-            }
+            if player.playbackState == .playing { player.pause() } else { player.play() }
         default:
             if s.hasPrefix("T,M,V,"), let v = Int(s.dropFirst(6)) {
                 setSystemVolume(v)
