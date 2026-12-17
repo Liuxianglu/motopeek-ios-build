@@ -1,228 +1,328 @@
 import Foundation
 import UIKit
 import CoreLocation
-import ObjectiveC
 
 // ============================================================================
-// 真实地图底图推送（MotoNav 同款思路，我们自己的精简实现）
-//   iOS 用高德 MAMapView 截取「当前位置真实地图」→ 下采样成语义网格（道路/水域/绿地/建筑）
-//   → 经 BLE 'M' bulk 分包推到圆屏 → 固件按 4 种风格调色板渲染，车固定在中心、车头朝上。
-//   这样巡航/导航显示的都是真实当前位置与真实路网，不再是固件里写死的虚拟格子。
-//   固件风格设置改变时，App 会重新截图并以新风格语义重新推送。
+// 光栅底图 / 真实路线推送（与 MotoNav 完全同一条数据链路）
+//
+//   高德 MAMapView 离屏截图 → 地理标定重采样 1200×1200（2 米/像素）
+//   → MapGeo.classifyAmapBase 生成 4bit 材质索引 → MapGeo.encodeRaster 行 RLE
+//   → BLE 'M' type=3 bulk → 固件 RasterDecoder/RasterRenderer 画罪恶都市光栅地图
+//   路线：MapGeo.encodeRoute 米制差分点 → 'M' type=2 → 固件 RouteRenderer 贴路网画洋红折线
+//   位姿：#p,frameId,x分米,y分米,hdg,kmh —— frameId 必须与光栅/路线包头一致
+//
+// 已彻底移除旧的 224×224 语义网格（M type=1）：那是用户明确否决的色块地图。
 // ============================================================================
-final class MapFeeder: NSObject, ObservableObject {
+final class MapFeeder: ObservableObject {
     static let shared = MapFeeder()
 
-    // 网格规格：224×224，每格 5 米 → 覆盖约 1.12 公里见方（视野不变，色块尺寸减半）
-    // 固件 v1.4.19 的 RMAP_MAX_N 已放宽到 256；两端必须配套。
-    private let N = 224
-    private let metersPerCell: Float = 5.0
-    private let shotSize: CGFloat = 560
-    private let TYPE_MAP = 1
-    private var mapId: UInt8 = 0
+    static let TYPE_ROUTE = 2
+    static let TYPE_RASTER = 3
 
-    @Published var status = "底图：导航/巡航时自动下载真实地图"
-    @Published var lastSendAt = Date.distantPast
-    private var lastCenter: CLLocationCoordinate2D?
-    private var lastStyle = -1
-    private var fetching = false
-    /// 上一批地图已排队但圆屏还没回 K,1,id 确认。
-    /// 期间禁止再截图：sendMapBulk 会整批替换队列，固件组装状态被新 id 重置就永远收不齐。
+    private let HALF = 1200.0              // 光栅块半边长（米），整块 2400×2400 m
+    private let REFRESH = 650.0            // 离块中心超过这个距离就准备下一块
+    private let AHEAD = 450.0              // 新块中心往前偏移
+    private let RESEND = 8.0               // 路线未确认时重发间隔
+    private let CONFIRM_TIMEOUT = 20.0     // 光栅 K 回执最长等待
+    private let worker = DispatchQueue(label: "motopeek.raster", qos: .userInitiated)
+
+    @Published private(set) var status = "光栅底图：导航/巡航时自动准备"
+    @Published private(set) var detail = ""
+
+    private(set) var frame: MapGeo.Frame?
+    private var pose: (x: Double, y: Double, bearing: Double, kmh: Int)?
+    private var lastBearing: Double?
+
+    // 当前光栅块
+    private var chunkId = 0
+    private var chunkBytes: Data?
+    private var chunkCx = 0.0, chunkCy = 0.0
+    private var haveChunk = false
+    private var chunkAcked = false
+    private var chunkSentAt = Date.distantPast
     private var awaitingConfirm = false
-    private let worker = DispatchQueue(label: "motopeek.map", qos: .userInitiated)
-    private var offscreen: MAMapView?
-    private var container: UIView?
-    private var captureSerial = 0
+    private var stagedUpgrade: Data?        // 建筑包：等道路包 K 回执后再发，避免整批替换丢片
+    private var chunkStyle = 1
+    private var fetching = false
+    private var requestSerial = 0
+    private var workToken = PeekCancelToken()
+    private var lastFetchFail = Date.distantPast
 
+    // 当前路线
+    private var routeId = 0
+    private var routeKey = ""
+    private var routeBytes: Data?
+    private var routeAcked = false
+    private var routeSentAt = Date.distantPast
+
+    private var hostAttached = false
     private let ble = BleLink.shared
     private let router = RoutePlanner.shared
 
-    private override init() {
-        super.init()
-        // 风格变化时重新截图推送
+    private init() {
         ScreenSettings.shared.onStyleChange = { [weak self] in
-            self?.lastStyle = -1
-            if let c = self?.lastCenter { self?.capture(center: c, force: true) }
+            self?.onStyleChanged()
         }
     }
 
-    /// 定位更新时调用：位置变化超过阈值、或风格变化，就重新截图
+    // MARK: - 位姿（NavBase 的 "#p,坐标系,x分米,y分米,朝向,车速"）
+
+    /// 高德 GCJ-02 坐标。由系统定位或 AMapNaviLocation 调用，约 1Hz。
+    func onLocation(lat: Double, lng: Double, bearing: Double, kmh: Int) {
+        let f = ensureFrame(lat: lat, lng: lng)
+        let x = f.x(lng), y = f.y(lat)
+        pose = (x, y, bearing, kmh)
+        var hdg = bearing
+        if kmh >= 4 || lastBearing == nil {
+            if kmh >= 4 { lastBearing = bearing }
+        } else { hdg = lastBearing ?? bearing }
+        ble.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
+        router.mapCenter = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        checkCoverage(f, bearing: bearing, kmh: kmh)
+        checkResend()
+    }
+
+    /// 兼容旧调用点：系统定位给的是 WGS84，转成 GCJ-02 再走光栅坐标系。
     func onLocation(_ coord: CLLocationCoordinate2D) {
-        router.mapCenter = coord
-        guard router.keyReady else { return }
-        if let last = lastCenter,
-           RoutePlanner.distM(coord.latitude, coord.longitude, last.latitude, last.longitude) < 350,
-           ScreenSettings.shared.style == lastStyle { return }
-        capture(center: coord, force: false)
+        let g = RoutePlanner.wgsToGcj(coord.latitude, coord.longitude)
+        onLocation(lat: g.lat, lng: g.lng, bearing: 0, kmh: 0)
     }
 
-    /// 开始巡航/导航时立即抓一张
+    /// 开始导航 / 巡航时立刻准备底图
     func start() {
-        guard let c = router.mapCenter ?? CLLocationManager().location?.coordinate else { return }
-        lastCenter = nil
-        capture(center: c, force: true)
-    }
-
-    /// 固件收齐 'M' 包后回 "K,1,id"；收到即表示真实地图已在圆屏生效
-    func confirmReceived() {
+        guard let f = frame, let p = pose else { return }
+        haveChunk = false
         awaitingConfirm = false
-        status = "底图：圆屏已确认接收（真实地图生效）"
+        stagedUpgrade = nil
+        if ScreenSettings.shared.navTheme != 11 { fetchChunk(f, cx: p.x, cy: p.y) }
+        if let bytes = routeBytes { ble.sendBulk(type: Self.TYPE_ROUTE, id: routeId, data: bytes) }
     }
 
-    private func capture(center: CLLocationCoordinate2D, force: Bool) {
-        guard !fetching, router.keyReady else { return }
-        // 上一批还在等圆屏确认时不要重截，避免整批替换导致固件永远组装不完整。
-        // 45 秒兜底：回执丢失/断链后放行重发，不把状态永久卡死。
-        if awaitingConfirm {
-            if Date().timeIntervalSince(lastSendAt) < 45 { return }
-            awaitingConfirm = false
+    /// 退出导航
+    func stop() {
+        workToken.cancel()
+        requestSerial += 1
+        fetching = false
+        stagedUpgrade = nil
+        awaitingConfirm = false
+        chunkAcked = false
+    }
+
+    private func ensureFrame(lat: Double, lng: Double) -> MapGeo.Frame {
+        if let f = frame { return f }
+        let la = (lat * 10).rounded() / 10, lo = (lng * 10).rounded() / 10
+        let id = ((Int((la * 10).rounded()) * 7919 + Int((lo * 10).rounded()) * 104729) & 0x7FFF) | 1
+        let f = MapGeo.Frame(refLat: la, refLng: lo, id: id)
+        frame = f
+        return f
+    }
+
+    // MARK: - 底图准备
+
+    private func checkCoverage(_ f: MapGeo.Frame, bearing: Double, kmh: Int) {
+        // NavBase 主题 11（龙珠雷达）自带雷达扫描线，不需要光栅底图
+        guard ScreenSettings.shared.navTheme != 11 else { return }
+        guard ble.connected, router.keyReady, router.navigating || router.cruising,
+              let p = pose else { return }
+        if awaitingConfirm, Date().timeIntervalSince(chunkSentAt) > CONFIRM_TIMEOUT {
+            awaitingConfirm = false       // 回执丢失：放行重发，不把链路永久卡死
         }
+        let distance = hypot(p.x - chunkCx, p.y - chunkCy)
+        let needsMap = !haveChunk || distance > REFRESH || chunkStyle != ScreenSettings.shared.navTheme
+        guard needsMap, !fetching, !awaitingConfirm,
+              Date().timeIntervalSince(lastFetchFail) > 6, UIApplication.shared.applicationState == .active else { return }
+        let a = bearing * .pi / 180
+        let ahead = kmh > 5 ? AHEAD : 0
+        fetchChunk(f, cx: p.x + sin(a) * ahead, cy: p.y + cos(a) * ahead)
+    }
+
+    private func fetchChunk(_ f: MapGeo.Frame, cx: Double, cy: Double) {
+        ensureCaptureHost()
         fetching = true
-        lastCenter = center
-        lastStyle = ScreenSettings.shared.style
-        captureSerial += 1
-        let serial = captureSerial
-        let gcj = RoutePlanner.wgsToGcj(center.latitude, center.longitude)
+        requestSerial += 1
+        let serial = requestSerial
+        let token = PeekCancelToken()
+        workToken.cancel()
+        workToken = token
+        let style = ScreenSettings.shared.navTheme
+        let buildings = AmapCapturePolicy.supportsBuildings(style)
+        status = "光栅底图：正在准备 1200×1200（2 米/像素）"
+        let view = pose.map { BuildingView(x: $0.x, y: $0.y, bearing: lastBearing, radius: 1200) }
         worker.async { [weak self] in
             guard let self = self else { return }
-            DispatchQueue.main.async {
-                self.buildOffscreenIfNeeded()   // MAMapView/UIView 必须在主线程创建
-                guard serial == self.captureSerial, let m = self.offscreen else { self.fetching = false; return }
-                m.setCenter(CLLocationCoordinate2D(latitude: gcj.lat, longitude: gcj.lng), animated: false)
-                m.zoomLevel = self.zoomForMeters(Double(self.N) * Double(self.metersPerCell), lat: gcj.lat, size: self.shotSize)
-                // 等瓦片渲染，再截图
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                    m.takeSnapshot(in: m.bounds, timeoutInterval: 3) { img, state in
-                        self.fetching = false
-                        // 高德 SDK 各版本 state 语义不一，拿到图片就继续，不因 state != 0 丢弃
-                        guard let img = img else {
-                            self.status = "底图截图失败（state=\(state)），稍后重试"
-                            return
+            do {
+                let result = try AmapSdkRaster.build(
+                    f, cx: cx, cy: cy,
+                    includeBuildings: buildings,
+                    shouldCancel: { token.isCancelled },
+                    onBaseReady: { [weak self] base in
+                        DispatchQueue.main.async {
+                            guard let self = self, self.requestSerial == serial else { return }
+                            self.acceptChunk(base, style: style)   // 先发道路包，地图尽快出现
                         }
-                        self.encodeAndSend(img, center: center, gcj: gcj)
-                    }
+                    },
+                    style: style,
+                    buildingView: view)
+                DispatchQueue.main.async {
+                    guard self.requestSerial == serial else { return }
+                    self.fetching = false
+                    self.acceptChunk(result.bytes, style: style)   // 再发含建筑的完整包
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard self.requestSerial == serial else { return }
+                    self.fetching = false
+                    self.lastFetchFail = Date()
+                    self.status = "光栅底图准备失败：\(error.localizedDescription)，稍后重试"
                 }
             }
         }
     }
 
-    /// 根据目标视野宽度算高德 zoomLevel
-    private func zoomForMeters(_ meters: Double, lat: Double, size: CGFloat) -> Double {
-        let metersPerPixel = meters / Double(size)
-        let latRad = lat * .pi / 180
-        let z = log2(156543.03392 * cos(latRad) / metersPerPixel)
-        return max(3, min(19, z))
+    /// 一份光栅包接收入队。同一时刻只允许一份 bulk 在空中，否则固件组装状态会被新 id 重置。
+    private func acceptChunk(_ bytes: Data, style: Int) {
+        guard ble.connected, RasterPacket.valid(bytes), MapStyleTransfer.matches(bytes, style: style) else { return }
+        if awaitingConfirm { stagedUpgrade = bytes; return }
+        let b = [UInt8](bytes)
+        chunkCx = Double(RasterPacket.i32(b, 2)) + HALF
+        chunkCy = Double(RasterPacket.i32(b, 6)) - HALF
+        chunkBytes = bytes
+        chunkStyle = style
+        haveChunk = true
+        chunkId = (chunkId + 1) & 0xFF
+        chunkAcked = false
+        awaitingConfirm = true
+        chunkSentAt = Date()
+        detail = "光栅 #\(chunkId)：\(bytes.count / 1024) KB\(RasterPacket.isBuilding(bytes) ? "（含建筑）" : "")"
+        status = "光栅底图：已推送，等待圆屏确认"
+        ble.sendBulk(type: Self.TYPE_RASTER, id: chunkId, data: bytes)
     }
 
-    private func buildOffscreenIfNeeded() {
-        if offscreen != nil { return }
-        let m = MAMapView(frame: CGRect(x: 0, y: 0, width: shotSize, height: shotSize))
-        m.mapType = .standard
-        m.showsUserLocation = false
-        m.isZoomEnabled = false; m.isScrollEnabled = false; m.isRotateEnabled = false
-        m.showsCompass = false; m.showsScale = false
-        m.zoomLevel = 15
-        class_addProtocol(MapFeeder.self, MAMapViewDelegate.self)
-        m.delegate = (self as AnyObject) as? MAMapViewDelegate
-        self.offscreen = m
-        // 挂到 window 上才能保证瓦片真正渲染（高德 SDK 需要视图在层级里）。
-        // 注意：不能 isHidden=true 或放到屏幕外，UIKit 会跳过绘制、高德可能不拉瓦片；
-        // 用极低 alpha + 禁用交互代替，既不遮挡界面也不吃掉触摸。
-        let v = UIView(frame: CGRect(x: 0, y: 0, width: shotSize, height: shotSize))
-        v.addSubview(m)
+    /// 圆屏回 "K,type,id"（解码完成）/ "N,type,id"（解码失败要求整包重发）
+    func onAck(type: Int, id: Int, ok: Bool) {
+        if type == Self.TYPE_RASTER {
+            guard id == chunkId else { return }
+            if !ok {
+                awaitingConfirm = false; chunkAcked = false; chunkBytes = nil; haveChunk = false
+                stagedUpgrade = nil
+                RouteMapCache.shared.clear()
+                status = "光栅底图：圆屏解码失败，重新准备"
+                return
+            }
+            awaitingConfirm = false
+            chunkAcked = true
+            status = "光栅底图：圆屏已确认（罪恶都市光栅生效）"
+            if let up = stagedUpgrade, up != chunkBytes {
+                stagedUpgrade = nil
+                acceptChunk(up, style: chunkStyle)
+            } else { stagedUpgrade = nil }
+        } else if type == Self.TYPE_ROUTE && id == routeId {
+            routeAcked = ok
+        }
+    }
+
+    /// 旧版本回执入口（BleLink 已改走 onAck，这里保留以免外部误调用）
+    func confirmReceived() { awaitingConfirm = false; chunkAcked = true }
+
+    /// 蓝牙重连：圆屏可能重启过，光栅和路线全部重发
+    func resendAll() {
+        chunkAcked = false
+        awaitingConfirm = false
+        routeAcked = false
+        if let b = chunkBytes { acceptChunk(b, style: chunkStyle) }
+        if let r = routeBytes { ble.sendBulk(type: Self.TYPE_ROUTE, id: routeId, data: r); routeSentAt = Date() }
+    }
+
+    private func checkResend() {
+        guard ble.connected else { return }
+        if awaitingConfirm, Date().timeIntervalSince(chunkSentAt) > CONFIRM_TIMEOUT {
+            awaitingConfirm = false
+        }
+        if !awaitingConfirm, !chunkAcked, Date().timeIntervalSince(chunkSentAt) > 2 {
+            if let up = stagedUpgrade {
+                stagedUpgrade = nil
+                acceptChunk(up, style: chunkStyle)
+            } else if let b = chunkBytes {
+                awaitingConfirm = true
+                chunkSentAt = Date()
+                ble.sendBulk(type: Self.TYPE_RASTER, id: chunkId, data: b)
+            }
+        }
+        if let r = routeBytes, !routeAcked, Date().timeIntervalSince(routeSentAt) > RESEND {
+            ble.sendBulk(type: Self.TYPE_ROUTE, id: routeId, data: r)
+            routeSentAt = Date()
+        }
+    }
+
+    // MARK: - 真实路线（'M' type=2，贴着路网走的洋红折线）
+
+    /// 高德 GCJ-02 折线；路线变了（新规划 / 偏航重算）就重新打包。
+    func onRoute(key: String, coords: [CLLocationCoordinate2D]) -> Bool {
+        guard let f = frame else { return false }
+        if key == routeKey { return true }
+        guard coords.count >= 2 else { return false }
+        var pts = [Double](repeating: 0, count: coords.count * 2)
+        for (i, c) in coords.enumerated() {
+            pts[2 * i] = f.x(c.longitude)
+            pts[2 * i + 1] = f.y(c.latitude)
+        }
+        let bytes = MapGeo.encodeRoute(frameId: f.id, pts: pts, maxPts: 20000)
+        guard bytes.count > 12, bytes.count <= 96 * 1024 else { return false }
+        routeKey = key
+        routeId = (routeId + 1) & 0xFF
+        routeBytes = bytes
+        routeAcked = false
+        routeSentAt = Date()
+        ble.sendBulk(type: Self.TYPE_ROUTE, id: routeId, data: bytes)
+        detail = "路线 #\(routeId)：\(coords.count) 点 / \(bytes.count / 1024) KB"
+        return true
+    }
+
+    func clearRoute() {
+        routeKey = ""
+        routeBytes = nil
+        routeAcked = false
+    }
+
+    // MARK: - 风格 / 截图宿主
+
+    private func onStyleChanged() {
+        let style = ScreenSettings.shared.navTheme
+        RouteMapCache.shared.clear()
+        chunkStyle = style
+        haveChunk = false
+        chunkAcked = false
+        awaitingConfirm = false
+        stagedUpgrade = nil
+        workToken.cancel(); requestSerial += 1; fetching = false
+        if style != 11, let f = frame, let p = pose, router.navigating || router.cruising {
+            fetchChunk(f, cx: p.x, cy: p.y)
+        }
+    }
+
+    /// AmapCaptureHost 需要一个在 window 层级里的 UIView 才会真正拉瓦片。
+    /// 用 1×1、alpha 0.01、不吃触摸的容器挂在 keyWindow 上（与 Nav 的 SwiftUI Surface 等价）。
+    private func ensureCaptureHost() {
+        guard !hostAttached else { return }
+        let v = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         v.alpha = 0.01
         v.isUserInteractionEnabled = false
+        v.isAccessibilityElement = false
         let win = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
             .first { $0.isKeyWindow }
-        win?.addSubview(v)
-        self.container = v
+        guard let win = win else { return }
+        win.addSubview(v)
+        AmapCaptureHost.shared.attach(v)
+        hostAttached = true
     }
-
-    /// 截图 → 语义网格 → 'M' bulk 包
-    private func encodeAndSend(_ image: UIImage, center: CLLocationCoordinate2D, gcj: (lat: Double, lng: Double)) {
-        let n = N
-        guard let grid = classify(image, n: n) else { fetching = false; return }
-
-        var payload = Data()
-        payload.append(contentsOf: [1])                       // version
-        payload.append(contentsOf: u16(UInt16(n)))             // grid N
-        payload.append(contentsOf: u16(UInt16(metersPerCell * 10))) // 每格分米
-        payload.append(contentsOf: i32(Int32((gcj.lat * 1e6).rounded())))
-        payload.append(contentsOf: i32(Int32((gcj.lng * 1e6).rounded())))
-        payload.append(contentsOf: grid)                      // n*n 语义类
-
-        mapId &+= 1
-        let packetSize = 180                                  // 每包含 180 字节有效数据
-        var off = 0, seq = 0
-        var parts: [[UInt8]] = []
-        let total = payload.count
-        let partCount = (total + packetSize - 1) / packetSize
-        while off < total {
-            let len = min(packetSize, total - off)
-            var p = [UInt8]()
-            p.append(0x4D)                                    // 'M' bulk
-            p.append(UInt8(TYPE_MAP))
-            p.append(mapId)
-            p.append(contentsOf: u16(UInt16(partCount)))
-            p.append(contentsOf: u16(UInt16(seq)))
-            p.append(contentsOf: u32(UInt32(total)))
-            p.append(contentsOf: u32(UInt32(off)))
-            p.append(contentsOf: payload[off..<(off + len)])
-            parts.append(p)
-            off += len; seq += 1
-        }
-        ble.sendMapBulk(parts)
-        awaitingConfirm = true
-        status = "底图：已排队 \(partCount) 包，等待圆屏确认"
-        lastSendAt = Date()
-        fetching = false
-    }
-
-    /// 把高德截图按颜色分成语义类：0背景 1普通道路 2主干道 3水域 4绿地 5建筑 6文字/高亮
-    private func classify(_ image: UIImage, n: Int) -> [UInt8]? {
-        guard let cg = image.cgImage else { return nil }
-        var px = [UInt8](repeating: 0, count: n * n * 4)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(data: &px, width: n, height: n, bitsPerComponent: 8,
-                                  bytesPerRow: n * 4, space: cs,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
-        var grid = [UInt8](repeating: 0, count: n * n)
-        for i in 0..<(n * n) {
-            let r = Int(px[i * 4]), g = Int(px[i * 4 + 1]), b = Int(px[i * 4 + 2])
-            let mx = max(r, g, b), mn = min(r, g, b)
-            let spread = mx - mn
-            if b > r + 12 && b > g + 4 && b > 110 {
-                grid[i] = 3                                     // 水域：偏蓝
-            } else if g > r + 6 && g > b + 6 {
-                grid[i] = 4                                     // 绿地：偏绿
-            } else if mx > 235 && spread < 18 {
-                grid[i] = 2                                     // 主干道：近白
-            } else if mx > 205 && spread < 40 {
-                grid[i] = 1                                     // 普通道路：浅灰
-            } else if r > g + 8 && g > b + 4 && r > 150 {
-                grid[i] = 5                                     // 建筑：米黄
-            } else if mx > 120 && spread > 60 {
-                grid[i] = 6                                     // 文字/POI 高亮
-            } else {
-                grid[i] = 0                                     // 背景
-            }
-        }
-        return grid
-    }
-
-    // MARK: - 小工具
-    private func u16(_ v: UInt16) -> [UInt8] { [UInt8(v & 0xff), UInt8(v >> 8)] }
-    private func u32(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xff), UInt8((v >> 8) & 0xff), UInt8((v >> 16) & 0xff), UInt8(v >> 24)] }
-    private func i32(_ v: Int32) -> [UInt8] { u32(UInt32(bitPattern: v)) }
 }
 
-// MAMapView 截图失败回调占位（避免 unrecognized selector）
-extension MapFeeder {
-    @objc(mapLoadFailed:error:)
-    func mapLoadFailed(_ map: MAMapView, error: NSError) {}
-    @objc(mapView:didFailLoadingWithError:)
-    func mapView(_ map: MAMapView, didFailLoadingWithError error: NSError) {}
+/// 后台任务取消令牌（替代 Nav 的 MapWorkToken）
+private final class PeekCancelToken {
+    private let lock = NSLock()
+    private var cancelled = false
+    func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
 }
