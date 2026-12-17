@@ -63,7 +63,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var cruising = false
     @Published var waypoints: [SearchHit] = []
     @Published var recent: [String] = []
-    @Published var motorcycle = true          // true=摩托（不走高速），false=驾车
+    @Published var motorcycle = true          // 路线车型：true=摩托，false=自行车/驾车
+    @Published var avoidHighway = true        // 不走高速（独立于车型，摩托默认也走不了高速）
     @Published var routeOptions: [RouteOption] = []
     @Published var selectedRouteIndex = 0
     @Published var simSpeed: Int = 60 {
@@ -78,6 +79,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var destCoord: CLLocationCoordinate2D?
     @Published var myCoord: CLLocationCoordinate2D?
     @Published var remainText = ""
+    /// 真实地图底图中心（给 MapFeeder 用）
+    @Published var mapCenter: CLLocationCoordinate2D?
 
     private var searchAPI: AMapSearchAPI?
     private let searchCb = SearchCallbacks()
@@ -127,15 +130,30 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         here = c
         hereGCJ = RoutePlanner.wgsToGcj(c.coordinate.latitude, c.coordinate.longitude)
         myCoord = c.coordinate
+        // 真实地图：定位变化时让 MapFeeder 抓当前位置的真实地图（巡航/导航都显示真实路况）
+        MapFeeder.shared.onLocation(c.coordinate)
         if !navigating {
             let kmh = max(0, Int((c.speed < 0 ? 0 : c.speed) * 3.6))
             ble.send("#SP,\(kmh)")
         }
+        // 给圆屏下发当前真实位置/朝向/车速，圆屏据此把真实地图移到中心、车头朝上
+        pushPose(c)
+    }
+
+    /// #p,纬度*1e7,经度*1e7,朝向度,车速km/h —— 车固定在圆屏中心，地图按此平移旋转
+    private func pushPose(_ c: CLLocation) {
+        guard let g = hereGCJ else { return }
+        let lat7 = Int32((g.lat * 10_000_000).rounded())
+        let lng7 = Int32((g.lng * 10_000_000).rounded())
+        let crs = c.course < 0 ? 0 : c.course
+        let hdg = Int(crs.rounded())
+        let kmh = max(0, Int((c.speed < 0 ? 0 : c.speed) * 3.6))
+        ble.send("#p,\(lat7),\(lng7),\(hdg),\(kmh)")
     }
 
     // MARK: - 搜索（高德输入提示）
     func search(_ text: String) {
-        guard keyReady else { status = "请先在「圆屏状态 → 高德 Key」填写 Key"; return }
+        guard keyReady else { status = "请先在「设置 → 通用 → 高德 KEY」配置 Key"; return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         let req = AMapInputTipsSearchRequest()
@@ -162,7 +180,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         case 1008, 1009:
             status = "搜索失败(\(code))：Key 和 App 对不上。把 Key 服务平台设为「iOS 平台」、Bundle ID 填 \(bid)"
         case 1002, 1013:
-            status = "搜索失败(\(code))：Key 无效，去「圆屏状态 → 高德 Key」重新填"
+            status = "搜索失败(\(code))：Key 无效，去「设置 → 通用 → 高德 KEY」重新配置"
         case 1004, 1010:
             status = "搜索失败(\(code))：这个 Key 今天的用量用完，明天再试"
         case 1003, 1012:
@@ -198,8 +216,10 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         for w in waypoints {
             if let p = AMapNaviPoint.location(withLatitude: CGFloat(w.lat), longitude: CGFloat(w.lng)) { wps.append(p) }
         }
-        // (多条路线, 躲避拥堵, 不走高速, 避免收费, 大车避开) —— 摩托车用「不走高速」近似
-        let strategy = ConvertDrivingPreferenceToDrivingStrategy(true, true, motorcycle, false, false)
+        // (多条路线, 躲避拥堵, 不走高速, 避免收费, 大车避开)
+        // 摩托车默认不能上高速；自行车/驾车则用独立的「不走高速」开关。
+        let noHighway = motorcycle || avoidHighway
+        let strategy = ConvertDrivingPreferenceToDrivingStrategy(true, true, noHighway, false, false)
         let m = AMapNaviDriveManager.sharedInstance()
         attachNavi()
         m.stopNavi()
@@ -282,10 +302,15 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             _ = m.selectNaviRoute(withRouteID: routeOptions[selectedRouteIndex].id)
         }
         finishing = false
+        ble.send("C")                       // 先清掉上一程（C 会让 nav.active=false）
+        // 立即告诉圆屏进入导航页（不依赖 SDK 首个 onNaviInfo 回调，避免"点开始导航屏幕没反应"）
+        let opt = routeOptions[selectedRouteIndex]
+        ble.send("#NV,\(clean(destinationName)),准备出发,\(opt.distanceText),,\(turnCode(lastDir))")
         simulating = emulate
         navigating = true
         lastRT = ""
-        ble.send("C")                       // 圆屏清掉上一程
+        // 真实地图：开始导航时立刻抓当前位置底图
+        MapFeeder.shared.start()
         let ok: Bool
         if emulate {
             m.setEmulatorNaviSpeed(Int32(simSpeed))
@@ -296,6 +321,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         if !ok {
             simulating = false; navigating = false
             status = "导航没能开始，请确认已选路线、定位与 Key"
+            ble.send("#NV,\(clean(destinationName)),导航启动失败,0,,0")
             return
         }
         status = emulate ? "模拟导航中 · \(simSpeed) km/h（跑完整路线）" : "导航中（高德实时路况）"
@@ -316,8 +342,10 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     func startCruise() {
         guard keyReady else { status = "请先填写高德 Key"; return }
         cruising = true
+        ble.send("C")
         ble.send("#NV,巡航,沿当前道路行驶,0,,0")
-        status = "巡航中：查看圆屏地图与车速"
+        MapFeeder.shared.start()            // 巡航也抓当前位置真实底图
+        status = "巡航中：圆屏显示当前位置真实地图与车速"
     }
     func stopCruise() { cruising = false; end() }
 
