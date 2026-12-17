@@ -2,9 +2,10 @@ import Foundation
 import CoreBluetooth
 import UIKit
 
-/// MotoPeek 圆屏蓝牙链路（Nordic UART）。
-/// 手机 → 圆屏：文字命令 + 'V' 开头二进制封面包
-/// 圆屏 → 手机：T,M,P / T,M,N / T,M,T / T,M,V,n / T,TPMS,ALERT
+/// MotoPeek 圆屏蓝牙链路（Nordic UART，NavBase 协议）。
+/// 手机 → 圆屏：文字命令 + 'M' 大块数据（type=2 路线 / type=3 光栅）+ 'B' 文字位图
+/// 圆屏 → 手机：K,type,id / N,type,id 回执、T,M,P / T,TPMS,ALERT 等
+/// 注意：NavBase 没有 'V' 封面包分支，发过去会被当成文本方向串误解析，已停用。
 final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     static let shared = BleLink()
 
@@ -22,11 +23,16 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var peripheral: CBPeripheral?
     private var rxChar: CBCharacteristic?
     private var pending: [Data] = []          // 命令队列（导航等优先命令）
-    private var mapPending: [Data] = []       // 真实地图 bulk 包（中优先级：低于导航命令，高于封面）
-    private var coverPending: [Data] = []     // 封面二进制包低优先级队列，避免饿死导航
+    private var routePending: [Data] = []     // 'M' type=2 真实路线（短，优先于光栅）
+    private var mapPending: [Data] = []       // 'M' type=3 光栅底图
+    private var coverPending: [Data] = []     // 预留低优先级队列
     private var sending = false
     private var sendTimeout: Timer?           // 防止 peripheralIsReady 回调丢失导致永久卡死
     private var clockTimer: Timer?
+    private var maxWrite = 180                // 协商后的单次 ATT 写上限（≤500，固件 RXQ_MAX=512）
+    private var bulkWindowAt = Date.distantPast
+    private var bulkWrites = 0
+    private var pumpScheduled = false
 
     override init() {
         super.init()
@@ -88,6 +94,7 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         clearSendTimeout()
         sending = false
         pending.removeAll()
+        routePending.removeAll()
         mapPending.removeAll()
         coverPending.removeAll()
         clockTimer?.invalidate()
@@ -123,9 +130,14 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         connected = rxChar != nil && p.state == .connected
         status = connected ? "已连接 MotoPeek" : "特征未找到"
         if connected {
+            // NavBase 固件 setMTU(517)，iOS 侧协商后通常可写到 500 字节
+            maxWrite = min(p.maximumWriteValueLength(for: .withoutResponse),
+                           p.maximumWriteValueLength(for: .withResponse), 500)
             sending = false
-            pump()
+            ScreenSettings.shared.pushAll()      // 主题 / 夜间 / 预判 / 清爽
+            MapFeeder.shared.resendAll()         // 圆屏可能重启过：光栅与路线补发
             syncClock()
+            pump()
             clockTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
                 self?.syncClock()
             }
@@ -139,11 +151,16 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             onAmsFrame?(d)
             return
         }
-        guard let s = String(data: d, encoding: .utf8) else { return }
+        guard let raw = String(data: d, encoding: .utf8) else { return }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         note("← \(s)")
-        // 固件收齐真实地图 bulk 包后的回执：用于区分「已排队」与「圆屏已生效」
-        if s.hasPrefix("K,1,") {
-            DispatchQueue.main.async { MapFeeder.shared.confirmReceived() }
+        // "K,type,id" 收齐且解码完成；"N,3,id" 解码失败要求整包重发
+        if s.hasPrefix("K,") || s.hasPrefix("N,") {
+            let f = s.split(separator: ",")
+            if f.count >= 3, let type = Int(f[1]), let id = Int(f[2]) {
+                let ok = s.hasPrefix("K,")
+                DispatchQueue.main.async { MapFeeder.shared.onAck(type: type, id: id, ok: ok) }
+            }
         }
         onNotify?(s)
     }
@@ -161,14 +178,28 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // sending 永久卡在 true，导致除第一条外的所有命令（尤其导航）永远发不出去。
     private func pump() {
         guard connected, let ch = rxChar, let p = peripheral, !sending else { return }
-        // 优先发命令队列，其次地图包，最后封面包（封面永远不阻塞导航/地图）
+        // 优先级：导航命令 > 真实路线 > 光栅底图 > 其它
         // 同时记住这条包来自哪个队列：缓冲满时要退回原队列队首，不能被塞进命令队列。
         let d: Data
-        let source: Int   // 0=pending 1=mapPending 2=coverPending
+        let source: Int   // 0=pending 1=routePending 2=mapPending 3=coverPending
         if !pending.isEmpty { d = pending.removeFirst(); source = 0 }
-        else if !mapPending.isEmpty { d = mapPending.removeFirst(); source = 1 }
-        else if !coverPending.isEmpty { d = coverPending.removeFirst(); source = 2 }
+        else if !routePending.isEmpty { d = routePending.removeFirst(); source = 1 }
+        else if !mapPending.isEmpty { d = mapPending.removeFirst(); source = 2 }
+        else if !coverPending.isEmpty { d = coverPending.removeFirst(); source = 3 }
         else { return }
+
+        // bulk 限速：固件 RX 环形队列只有 48 槽，CoreBluetooth 的背压保护不到显示端。
+        // 最多 6 包 / 20ms，命令队列不受此限（永远不能被光栅饿死）。
+        if source != 0, p.canSendWriteWithoutResponse {
+            let now = Date()
+            if now.timeIntervalSince(bulkWindowAt) >= 0.02 { bulkWindowAt = now; bulkWrites = 0 }
+            if bulkWrites >= 6 {
+                requeue(d, source)
+                schedulePump()
+                return
+            }
+            bulkWrites += 1
+        }
 
         if p.canSendWriteWithoutResponse {
             // 缓冲有空间，直接写。写完是否置 sending 取决于此刻缓冲是否已满：
@@ -182,13 +213,27 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             }
         } else {
             // 缓冲满：退回原队列队首，保持既定优先级归属，等 peripheralIsReady 再发
-            switch source {
-            case 1: mapPending.insert(d, at: 0)
-            case 2: coverPending.insert(d, at: 0)
-            default: pending.insert(d, at: 0)
-            }
+            requeue(d, source)
             sending = true
             armSendTimeout()
+        }
+    }
+
+    private func requeue(_ d: Data, _ source: Int) {
+        switch source {
+        case 1: routePending.insert(d, at: 0)
+        case 2: mapPending.insert(d, at: 0)
+        case 3: coverPending.insert(d, at: 0)
+        default: pending.insert(d, at: 0)
+        }
+    }
+
+    private func schedulePump() {
+        guard !pumpScheduled else { return }
+        pumpScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            self?.pumpScheduled = false
+            self?.pump()
         }
     }
 
@@ -217,59 +262,76 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         return true
     }
 
+    /// NavBase 的 HomeClock 收 epoch 秒 + 时区偏移秒，不是 "HH:mm,yyyy-MM-dd"
     func syncClock() {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"; let t = f.string(from: Date())
-        f.dateFormat = "yyyy-MM-dd"; let d = f.string(from: Date())
-        send("#TIME,\(t),\(d)")
+        let epoch = Int64(Date().timeIntervalSince1970.rounded(.down))
+        let offset = TimeZone.current.secondsFromGMT()
+        send("#TIME,\(epoch),\(offset)")
     }
 
-    /// 200×200 RGB565 专辑封面，分块 'V' 包推送（每包 100 像素）
-    func sendCover(_ image: UIImage) {
-        let size = 200
-        guard let cg = rgbBitmap(image, size: size) else { note("封面转换失败"); return }
-        let total = size * size
-        var pixels = [UInt8]()
-        pixels.reserveCapacity(total * 2)
-        for i in 0..<total {
-            let r = cg[i * 4], g = cg[i * 4 + 1], b = cg[i * 4 + 2]
-            let v = UInt16((UInt16(r) >> 3) << 11 | (UInt16(g) >> 2) << 5 | (UInt16(b) >> 3))
-            pixels.append(UInt8(v & 0xff))
-            pixels.append(UInt8(v >> 8))
+    /// NavBase 没有 'V' 封面包通道：二进制里出现逗号会被误解析成导航方向串。
+    /// 保留空实现，AutoSync 的封面调用点不用改也不会污染协议。
+    func sendCover(_ image: UIImage) {}
+
+    /// 'M' 大块数据：15 字节头 'M',type,id,parts(2),seq(2),total(4),off(4) + 数据。
+    /// type=2 路线 / type=3 光栅；同类型旧批直接作废，导航文字命令始终优先。
+    func sendBulk(type: Int, id: Int, data: Data) {
+        guard connected, rxChar != nil else { note("未连接，丢弃 bulk type=\(type)"); return }
+        let payload = maxWrite - 15
+        guard payload >= 100, !data.isEmpty else { note("ATT 写上限过小，丢弃 bulk"); return }
+        let total = data.count
+        let parts = (total + payload - 1) / payload
+        guard parts <= 4000 else { note("bulk 分片过多，丢弃"); return }
+        var packets: [Data] = []
+        packets.reserveCapacity(parts)
+        for p in 0..<parts {
+            let off = p * payload
+            let len = min(payload, total - off)
+            var pkt = Data([0x4D, UInt8(type), UInt8(id & 0xFF),
+                            UInt8(parts & 0xFF), UInt8((parts >> 8) & 0xFF),
+                            UInt8(p & 0xFF), UInt8((p >> 8) & 0xFF),
+                            UInt8(total & 0xFF), UInt8((total >> 8) & 0xFF),
+                            UInt8((total >> 16) & 0xFF), UInt8((total >> 24) & 0xFF),
+                            UInt8(off & 0xFF), UInt8((off >> 8) & 0xFF),
+                            UInt8((off >> 16) & 0xFF), UInt8((off >> 24) & 0xFF)])
+            pkt.append(data.subdata(in: off..<(off + len)))
+            packets.append(pkt)
         }
-        let chunk = 100
-        var off = 0
-        var coverChunks: [Data] = []
-        while off < total {
-            let n = min(chunk, total - off)
-            var p = Data([0x56, UInt8(off & 0xff), UInt8(off >> 8),
-                          UInt8(n & 0xff), UInt8(n >> 8)])
-            p.append(contentsOf: pixels[off * 2..<(off + n) * 2])
-            coverChunks.append(p)
-            off += n
-        }
-        // 封面包进低优先级队列，排在导航等命令之后，避免 400 包饿死导航
-        coverPending = coverChunks
-        note("封面已排队 \(coverChunks.count) 包")
+        if type == 2 { routePending = packets } else { mapPending = packets }
+        note("bulk type=\(type) #\(id) 已排队 \(parts) 包 / \(total / 1024) KB")
         pump()
     }
 
-    /// 真实地图 bulk 包（'M' 开头），整批替换地图队列；导航文字命令仍优先
-    func sendMapBulk(_ packets: [[UInt8]]) {
-        guard connected, rxChar != nil else { note("未连接，丢弃地图"); return }
-        mapPending = packets.map { Data($0) }
-        note("地图已排队 \(packets.count) 包")
+    /// 'B' 文字位图（NavBase 大箭头页的 slot 0 路名 / slot 1 底部信息）
+    func sendImage(slot: Int, w: Int, h: Int, data: Data) {
+        guard connected, rxChar != nil, (0..<13).contains(slot) else { return }
+        let payload = max(16, maxWrite - 10)
+        var packets: [Data] = []
+        if w == 0 || h == 0 || data.isEmpty {
+            packets.append(Data([0x42, UInt8(slot), UInt8(nextImageId(slot)), 0, 1, 0, 0, 0, 0, 0]))
+        } else {
+            let id = nextImageId(slot)
+            let parts = (data.count + payload - 1) / payload
+            guard parts <= 32 else { return }
+            for p in 0..<parts {
+                let off = p * payload
+                let len = min(payload, data.count - off)
+                var pkt = Data([0x42, UInt8(slot), UInt8(id), UInt8(p), UInt8(parts),
+                                UInt8(w & 0xFF), UInt8((w >> 8) & 0xFF), UInt8(h & 0xFF),
+                                UInt8(off & 0xFF), UInt8((off >> 8) & 0xFF)])
+                pkt.append(data.subdata(in: off..<(off + len)))
+                packets.append(pkt)
+            }
+        }
+        // 文字位图很短，走命令队列保证不被光栅堵住
+        pending.append(contentsOf: packets)
         pump()
     }
 
-    private func rgbBitmap(_ image: UIImage, size: Int) -> [UInt8]? {
-        guard let cgImage = image.cgImage else { return nil }
-        var out = [UInt8](repeating: 0, count: size * size * 4)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(data: &out, width: size, height: size,
-                                  bitsPerComponent: 8, bytesPerRow: size * 4, space: cs,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
-        return out
+    private var imageIds = [Int](repeating: 0, count: 13)
+    private func nextImageId(_ slot: Int) -> Int {
+        imageIds[slot] = (imageIds[slot] + 1) & 0xFF
+        return imageIds[slot]
     }
+
 }
