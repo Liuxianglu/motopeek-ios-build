@@ -305,7 +305,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         ble.send("C")                       // 先清掉上一程（C 会让 nav.active=false）
         // 立即告诉圆屏进入导航页（不依赖 SDK 首个 onNaviInfo 回调，避免"点开始导航屏幕没反应"）
         let opt = routeOptions[selectedRouteIndex]
-        ble.send("#NV,\(clean(destinationName)),准备出发,\(opt.distanceText),,\(turnCode(lastDir))")
+        ble.send("#NV,\(clean(destinationName)),准备出发,\(opt.distanceText),,\(RoutePlanner.turnCode(lastDir))")
         simulating = emulate
         navigating = true
         lastRT = ""
