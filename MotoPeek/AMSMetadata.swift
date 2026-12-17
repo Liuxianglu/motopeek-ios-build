@@ -27,7 +27,7 @@ struct AMSMetadata {
     /// 由 AMS PlaybackInfo 推出的当前进度（秒）
     var elapsed: Double? {
         let parts = values[4].text.split(separator: ",", omittingEmptySubsequences: false)
-        guard parts.count == 3, let rate = Double(parts[1]), let e = Double(parts[2]) else { return nil }
+        guard parts.count == 3, let _ = Double(parts[1]), let e = Double(parts[2]) else { return nil }
         return e
     }
     var duration: Double? {
