@@ -200,6 +200,11 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var lyricKey = ""            // 歌词归属的曲目 key，切歌时立即失效
     private var lyricReady = false       // 当前曲目歌词是否已成功拉取
     private var lastKey = ""
+    // 封面缓存 + 重连补推：圆屏每次开机封面缓冲会重置成默认海报，
+    // 必须在 BLE 重连后无条件重推当前曲目封面，否则「后开机圆屏」永远不显示专辑。
+    private var coverCache: [String: UIImage] = [:]   // title|artist → 已拉取封面（内存缓存）
+    private var coverPushedKey = ""                   // 已成功推给圆屏封面的曲目 key
+    private var lastBleConnected = false              // 检测圆屏重连沿
     private var lastCoord: CLLocationCoordinate2D?
     // 定位失败时的兜底坐标（北京），保证"立即刷新天气"一定能推数据给圆屏
     private let fallbackCoord = CLLocationCoordinate2D(latitude: 39.9042, longitude: 116.4074)
@@ -270,7 +275,15 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // MARK: - AMS 零操作音乐同步（圆屏读 iPhone 正在播放 → 本 App 补封面/歌词）
     private func onAmsFrame(_ d: Data) {
+        // 记录接收前的会话号：generation 变化=圆屏重启后新会话，需要强制重推封面。
+        // 直接清 amsKey（而不是用局部变量），因为变更 generation 的那一帧本身常常还没 READY，
+        // 会被下面的 guard 挡掉；粘住这个状态，等 READY 帧到达时 key != amsKey 必然成立。
+        let genBefore = ams.generation
         _ = ams.receive(d)
+        if genBefore != nil && ams.generation != genBefore {
+            amsKey = ""
+            coverPushedKey = ""
+        }
         guard ams.ready else {
             if !ams.summary.isEmpty { musicStatus = ams.summary }
             return
@@ -288,8 +301,9 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
             let key = title + "|" + artist
             // 只有歌名/歌手真正变了才是切歌。原来写的 `|| changed` 是错的：
             // changed 表示"任一 AMS 字段更新"（进度每秒、封面等都会触发），
-            // 导致每秒都当成切歌 → pushTrack 清空歌词并重拉 → 歌词永远定格在第一行，
-            // 唱到下一行也不会更新（表现为"歌词跟唱不同步/下面一行不变白"）。
+            // 导致每秒都当成切歌 → pushTrack 清空歌词并重拉 → 歌词永远定格在第一行。
+            // 上面 generation 变化时已把 amsKey 清空，这里 key != amsKey 自然成立 →
+            // 即使同一首歌也会重新 pushTrack 补封面，圆屏默认海报被覆盖。
             if key != amsKey {
                 amsKey = key
                 musicStatus = "零操作同步：\(title) · \(artist)"
@@ -302,6 +316,54 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
             let dur = Int(ams.duration ?? 0)
             ble.send("#Z,1,\(playing ? 1 : 0),7")
             ble.send("#MP,\(pos),\(dur)")
+        }
+    }
+
+    /// 圆屏重连：重置 AMS 会话门槛，并立即补推封面（内存缓存优先，不依赖网络时序）
+    private func onScreenReconnected() {
+        ams = AMSMetadata()
+        amsKey = ""
+        coverPushedKey = ""
+        ble.send("#AMS?")            // 让固件重发完整 AMS 快照
+        // 立刻补封面：用 lastKey 拆出歌名/歌手，命中缓存即刻整张推送
+        let parts = lastKey.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2 {
+            let t = String(parts[0]); let a = String(parts[1])
+            if !t.isEmpty {
+                ble.send("#MT,\(t)")
+                ble.send("#MA,\(a)")
+                pushCoverCached(title: t, artist: a)
+            }
+        }
+    }
+
+    /// 手动重新拉取歌曲信息（对应圆屏页按钮）：无视 amsKey 门槛，强制重推当前曲目+封面
+    func repullCurrentTrack() {
+        ble.send("#AMS?")
+        if ams.ready && !ams.title.isEmpty {
+            pushTrack(title: ams.title, artist: ams.artist, artwork: nil)
+        } else if let item = player.nowPlayingItem, let t = item.title {
+            pushTrack(title: t, artist: item.artist ?? "--",
+                      artwork: item.artwork?.image(at: CGSize(width: 200, height: 200)))
+        } else {
+            // AMS 未就绪：至少把上一首的缓存封面再推一次
+            let parts = lastKey.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+            if parts.count == 2 {
+                pushCoverCached(title: String(parts[0]), artist: String(parts[1]))
+            }
+        }
+        musicStatus = "已重新拉取歌曲信息"
+    }
+
+    /// 封面推送：命中内存缓存直接整张下发，未命中才走 iTunes 异步拉取并缓存
+    private func pushCoverCached(title: String, artist: String) {
+        let key = title + "|" + artist
+        if let img = coverCache[key] {
+            ble.sendCover(img)
+            coverPushedKey = key
+            sourceNote = "封面已从本机缓存补推（不依赖网络）"
+        } else {
+            fetchCover(title: title, artist: artist)
         }
     }
 
@@ -326,6 +388,14 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // MARK: - 音乐自动同步
     private func tickMusic() {
+        // 【关键修复】圆屏重连沿（冷开机 / 换屏 / 掉线重连）：
+        // 圆屏每次开机封面缓冲都会重置成默认海报，且 AMS generation 从 1 重新计数。
+        // App 若常驻，旧的 amsKey 门槛会让同一首歌不再触发 pushTrack → 专辑永不显示。
+        // 这里无条件重置 AMS 会话、请求快照，并把缓存封面直接重推，覆盖所有启动顺序。
+        if ble.connected != lastBleConnected {
+            lastBleConnected = ble.connected
+            if ble.connected { onScreenReconnected() }
+        }
         // AMS 模式下（圆屏直读 iPhone），不走 Apple Music 回退，避免覆盖网易云曲目
         if ams.ready && !ams.title.isEmpty { return }
         if let item = player.nowPlayingItem, let t = item.title {
@@ -367,8 +437,12 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         lyricReady = false
         ble.send("#LY1,")
         ble.send("#LY2,")
-        if let img = artwork { ble.sendCover(img) }
-        else { fetchCover(title: title, artist: artist) }
+        if let img = artwork {
+            coverCache[title + "|" + artist] = img
+            ble.sendCover(img)
+        } else {
+            pushCoverCached(title: title, artist: artist)
+        }
         fetchLyrics(title: title, artist: artist)
     }
 
@@ -377,6 +451,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     private func fetchCover(title: String, artist: String) {
+        let key = title + "|" + artist
         let q = enc("\(title) \(artist)")
         guard let url = URL(string: "https://itunes.apple.com/search?term=\(q)&entity=song&limit=1") else { return }
         URLSession.shared.dataTask(with: url) { [weak self] d, _, _ in
@@ -386,7 +461,15 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
                   let s = r["artworkUrl100"] as? String,
                   let u = URL(string: s.replacingOccurrences(of: "100x100", with: "400x400")),
                   let imgData = try? Data(contentsOf: u), let img = UIImage(data: imgData) else { return }
-            DispatchQueue.main.async { self?.ble.sendCover(img) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                // 拉取成功即入缓存：后续重连/重新拉取无需再等网络，秒级整张补推
+                self.coverCache[key] = img
+                // 只推仍属于当前曲目的封面，避免慢响应把新切歌的封面覆盖回旧图
+                guard key == self.amsKey || key == self.lastKey else { return }
+                self.ble.sendCover(img)
+                self.coverPushedKey = key
+            }
         }.resume()
     }
 
@@ -457,6 +540,9 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         case "T,TPMS,ALERT":
             // 固件确认胎压危险：记录状态，供胎压页显示醒目提示（圆屏已本地鸣叫跳页）
             tpmsAlert = true
+        case "TPR,OK":
+            // 固件已恢复实况（退出模拟报警）：清掉 App 上的报警提示
+            tpmsAlert = false
         case "T,M,P": player.skipToPreviousItem()
         case "T,M,N": player.skipToNextItem()
         case "T,M,T":
