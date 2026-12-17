@@ -55,7 +55,11 @@ struct AMSMetadata {
         guard revision != 0 else { return false }
         var changed = false
         if generation != incoming {
-            if let old = generation, Int32(bitPattern: incoming &- old) <= 0 { return false }
+            // 圆屏每次开机 generation 都从 1 重新计数；App 若常驻（没被杀掉），
+            // 之前保存的 generation 会更大。旧逻辑把"变小"一律当过期帧丢弃，
+            // 导致「先开音乐→再开App→最后开机圆屏」时全部 A6 帧被过滤：
+            // 歌名停在旧值、封面永不推送，点重新拉取（#AMS? 重发同 generation）也没用。
+            // 正确做法：generation 任何变化都视为一次新的 AMS 会话，整包重置后重新接收。
             reset(); generation = incoming; changed = true
         }
         let field = Int(b[7]), index = Int(b[8]), count = Int(b[9]), partial = b[10] == 1
