@@ -123,7 +123,7 @@ final class QWeather: ObservableObject {
     func request(force: Bool = false, coord: CLLocationCoordinate2D? = nil) {
         guard configured else {
             info = "请先在圆屏状态里配置天气 Key"
-            ble.send("#WX,未配置Key,请先配置天气,0,0,0,0,2,")
+            ble.send("#WXRESET")
             return
         }
         if !force && Date().timeIntervalSince(lastAt) < cacheLifetime && lastAt != .distantPast { return }
@@ -172,7 +172,7 @@ final class QWeather: ObservableObject {
                 if results.count < 2 {
                     busy = false; retryAt = Date().addingTimeInterval(30)
                     info = "天气获取失败：\(error.localizedDescription)"
-                    ble.send("#WX,天气失败,请检查配置,0,0,0,0,2,")
+                    ble.send("#WXRESET")
                     return
                 }
                 results.append(nil)
@@ -216,24 +216,18 @@ final class QWeather: ObservableObject {
 
         let f = DateFormatter(); f.dateFormat = "HH:mm"
         let time = f.string(from: Date())
-        // #WX,城市,天气描述,温度,high,low,湿度,图标,时间 —— 高低温用逐小时推算（实况接口无当日高低温）
-        let hi = hours.map { $0.temperature }.max() ?? Int(temp.rounded())
-        let lo = hours.map { $0.temperature }.min() ?? Int(temp.rounded())
-        let cityLine = "\(place) · \(text)"
-        ble.send("#WX,\(cityLine),\(windText),\(Int(temp.rounded())),\(hi),\(lo),\(rh),\(Self.icon(text, night: night)),\(time)")
-        // #W,图标,温度,时间,H,个数,{时刻,图标,温度,降雨%}...
-        var w = "#W,\(Self.icon(text, night: night)),\(Int(temp.rounded())),\(time),H,\(hours.count)"
-        for h in hours { w += ",\(h.hour),\(h.icon),\(h.temperature),\(h.probability)" }
-        ble.send(w)
+        // NavBase 协议（固件已换 MotoNav NavBase）：
+        //   #W,图标,温度,时间,H,个数,{时刻,图标,温度,降雨%}...   → 主天气页
+        //   #WX,aqi,预警数,等级,降水柱数,hash,柱值...            → 天气扩展页（原 #WX/#WXR/#WXE 已停用）
+        ble.send("#W,\(Self.icon(text, night: night)),\(Int(temp.rounded())),\(time),H,\(hours.count)" + hours.map { ",\($0.hour),\($0.icon),\($0.temperature),\($0.probability)" }.joined())
 
-        // ===== MotoNav 同款三页扩展数据 =====
+        // ===== MotoNav 同款天气扩展页数据 =====
         // 分钟级降水（未来 2 小时，每 5 分钟一根，最多 24 根），单位 mm ×100
         let rainSrc = r.count > 2 ? dict(r[2]) : [:]
         let bars = (rainSrc["minutely"] as? [[String: Any]] ?? []).prefix(24).map { item -> Int in
             guard let n = number(item["precip"]), n >= 0 else { return -1 }
             return Int(min(9999, (n * 100).rounded()))
         }
-        let rainAvailable = bars.contains { $0 >= 0 }
         // 空气质量 AQI
         let airSrc = r.count > 3 ? dict(r[3]) : [:]
         let indexes = airSrc["indexes"] as? [[String: Any]] ?? []
@@ -249,35 +243,12 @@ final class QWeather: ObservableObject {
             ["minor": 1, "moderate": 2, "severe": 3, "extreme": 4][a["severity"] as? String ?? ""] ?? 1
         }
         let alertLevel = alerts.map { severity($0) }.max() ?? 0
-        // #WXR,aqi,预警数,等级,降水柱数,r0,r1,...
-        var wr = "#WXR,\(aqi),\(alerts.count),\(alertLevel),\(bars.count)"
-        for b in bars { wr += ",\(b)" }
-        ble.send(wr)
+        // 扩展页 tag：用当前分钟做 hash，内容变化时刷新（NavBase 用 values[4] 做 wxAlertTag）
+        let hash = Calendar.current.component(.hour, from: Date()) * 60 + Calendar.current.component(.minute, from: Date())
+        var wx = "#WX,\(aqi),\(alerts.count),\(alertLevel),\(bars.count),\(hash)"
+        for b in bars { wx += ",\(b)" }
+        ble.send(wx)
 
-        // 中文文本走 #WXE,<槽位>,<文字>：固件字库本地渲染
-        // 槽位 4=降水摘要，5=预警标题，1..3=预警描述/防御指南
-        // 半角逗号/换行会截断固件按逗号分帧，统一替换为全角/空格（与歌词 safeLyric 同理）
-        func wxSafe(_ s: String) -> String {
-            s.replacingOccurrences(of: ",", with: "，")
-             .replacingOccurrences(of: "\n", with: " ")
-             .replacingOccurrences(of: "\r", with: " ")
-        }
-        let rainSummary = rainSrc["summary"] as? String ?? "降水预报暂不可用"
-        ble.send("#WXE,4,\(wxSafe(rainSummary))")
-        if let top = alerts.max(by: { severity($0) < severity($1) }) {
-            let headline = top["headline"] as? String ?? "气象预警"
-            ble.send("#WXE,5,\(wxSafe(headline))")
-            let detailFields = [top["description"] as? String, top["instruction"] as? String].compactMap { $0 }
-            for (i, txt) in detailFields.prefix(3).enumerated() {
-                ble.send("#WXE,\(i + 1),\(wxSafe(String(txt.prefix(60))))")
-            }
-        } else {
-            ble.send("#WXE,5,当前位置暂无有效预警")
-        }
-        // 空气质量中文描述放槽位 0（主天气页底部也复用）
-        if let airName = airIdx["category"] as? String { ble.send("#WXE,0,空气质量 \(wxSafe(airName))") }
-
-        _ = rainAvailable
         info = "\(place) \(text) \(Int(temp.rounded()))°；逐小时 \(hours.count)；预警 \(alerts.count)"
         lastAt = Date()
     }
