@@ -141,6 +141,10 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         }
         guard let s = String(data: d, encoding: .utf8) else { return }
         note("← \(s)")
+        // 固件收齐真实地图 bulk 包后的回执：用于区分「已排队」与「圆屏已生效」
+        if s.hasPrefix("K,1,") {
+            DispatchQueue.main.async { MapFeeder.shared.confirmReceived() }
+        }
         onNotify?(s)
     }
 
