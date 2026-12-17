@@ -4,6 +4,7 @@ import SwiftUI
 import UIKit
 import MapKit
 import ObjectiveC
+import AVFoundation
 import AMapFoundationKit
 import AMapNaviKit
 import AMapSearchKit
@@ -88,6 +89,14 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var naviRemainSeconds = -1
     @Published var naviETA = "--:--"
     @Published var naviSpeedKmh = 0
+    @Published var naviLaneImage: UIImage?
+    @Published var naviCrossImage: UIImage?
+    @Published var showArrived = false
+    @Published var simulationPaused = false
+    @Published var voiceMuted = false
+    /// 高德导航语音播报（AVSpeechSynthesizer；MotoNav 的 Speech 同类机制）
+    private let speech = AVSpeechSynthesizer()
+    var speechSpeaking: Bool { speech.isSpeaking }
     /// 真实地图底图中心（给 MapFeeder 用）
     @Published var mapCenter: CLLocationCoordinate2D?
 
@@ -379,11 +388,53 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         finishing = true
         simulating = false
         navigating = false
-        showNaviScreen = false
+        simulationPaused = false
+        naviLaneImage = nil; naviCrossImage = nil
+        let arrived = msg.contains("到达")
+        if arrived {
+            showArrived = true              // 保留导航界面显示「已到达目的地」卡片
+        } else {
+            showNaviScreen = false
+        }
         tick?.invalidate(); tick = nil
-        AMapNaviDriveManager.sharedInstance().stopNavi()
+        AMapNaviDriveManager.sharedInstance().stopNavi()   // 可能同步触发结束回调，finishing 挡重入
         ble.send("C")
         status = msg
+        finishing = false
+    }
+
+    /// 到达卡片上的「返回首页」：收起导航界面
+    func dismissArrival() {
+        showArrived = false
+        showNaviScreen = false
+    }
+
+    // MARK: - 导航界面控制（与 MotoNav 的更多菜单一致）
+    func toggleSimulationPause() {
+        guard navigating, simulating else { return }
+        simulationPaused.toggle()
+        if simulationPaused { AMapNaviDriveManager.sharedInstance().pauseNavi() }
+        else { AMapNaviDriveManager.sharedInstance().resumeNavi() }
+    }
+    func cycleSimulationSpeed() {
+        guard navigating, simulating else { return }
+        let speeds = [60, 100, 120]
+        simSpeed = speeds[((speeds.firstIndex(of: simSpeed) ?? -1) + 1 + speeds.count) % speeds.count]
+        AMapNaviDriveManager.sharedInstance().setEmulatorNaviSpeed(Int32(simSpeed))
+    }
+    /// 高德推送的导航语音（sound 回调），静音时只丢弃不播
+    fileprivate func speak(_ text: String?) {
+        guard !voiceMuted, let t = text, !t.isEmpty else { return }
+        if speech.isSpeaking { speech.stopSpeaking(at: .immediate) }
+        let u = AVSpeechUtterance(string: t)
+        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        speech.speak(u)
+    }
+    /// 车道信息 / 路口放大图（MotoNav 同款回调，供 HUD 自绘）
+    fileprivate func onLanes(back: String, select: String) {
+        let b = back.split(separator: "|").map { Int($0.trimmingCharacters(in: .whitespaces)) ?? 255 }
+        let n = min(b.firstIndex(of: 255) ?? b.count, 8)
+        naviLaneImage = n > 0 ? CreateLaneInfoImageWithLaneInfo(back, select) : nil
     }
 
     // MARK: - SDK 回调 → 圆屏协议
@@ -574,9 +625,11 @@ private final class NaviCallbacks: NSObject {
     @objc(driveManagerOnArrivedDestination:)
     func arrived(_ m: AMapNaviDriveManager) { onMain { $0.finishFromCallback("已到达目的地") } }
     @objc(driveManager:playNaviSoundString:soundStringType:)
-    func sound(_ m: AMapNaviDriveManager, text: String?, type: Int) {}
+    func sound(_ m: AMapNaviDriveManager, text: String?, type: Int) {
+        onMain { $0.speak(text) }
+    }
     @objc(driveManagerIsNaviSoundPlaying:)
-    func soundPlaying(_ m: AMapNaviDriveManager) -> Bool { false }
+    func soundPlaying(_ m: AMapNaviDriveManager) -> Bool { owner?.speechSpeaking ?? false }
     @objc(driveManagerNeedRecalculateRouteForYaw:)
     func yaw(_ m: AMapNaviDriveManager) { onMain { $0.status = "偏航，正在重新规划…" } }
     @objc(driveManagerNeedRecalculateRouteForTrafficJam:)
@@ -594,13 +647,18 @@ private final class NaviCallbacks: NSObject {
     @objc(driveManager:updateTrafficStatus:)
     func traffic(_ m: AMapNaviDriveManager, status: [AMapNaviTrafficStatus]?) {}
     @objc(driveManager:showLaneBackInfo:laneSelectInfo:)
-    func laneShow(_ m: AMapNaviDriveManager, back: String?, select: String?) {}
+    func laneShow(_ m: AMapNaviDriveManager, back: String?, select: String?) {
+        onMain { $0.onLanes(back: back ?? "", select: select ?? "") }
+    }
     @objc(driveManagerHideLaneInfo:)
-    func laneHide(_ m: AMapNaviDriveManager) {}
+    func laneHide(_ m: AMapNaviDriveManager) { onMain { $0.naviLaneImage = nil } }
     @objc(driveManager:showCrossImage:)
-    func crossShow(_ m: AMapNaviDriveManager, image: UIImage?) {}
+    func crossShow(_ m: AMapNaviDriveManager, image: UIImage?) {
+        guard let image = image else { return }
+        onMain { $0.naviCrossImage = image }
+    }
     @objc(driveManagerHideCrossImage:)
-    func crossHide(_ m: AMapNaviDriveManager) {}
+    func crossHide(_ m: AMapNaviDriveManager) { onMain { $0.naviCrossImage = nil } }
     @objc(driveManager:updateCruiseElecCameraInfos:)
     func cruiseCams(_ m: AMapNaviDriveManager, list: [AMapNaviTrafficFacilityInfo]?) {}
     @objc(driveManager:updateCruiseInfo:)
