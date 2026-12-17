@@ -76,8 +76,7 @@ final class MapFeeder: NSObject, ObservableObject {
                 m.zoomLevel = self.zoomForMeters(Double(self.N) * Double(self.metersPerCell), lat: gcj.lat, size: self.shotSize)
                 // 等瓦片渲染，再截图
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                    m.takeSnapshot(in: m.bounds, timeoutInterval: 3) { [weak self] img, state in
-                        guard let self = self else { return }
+                    m.takeSnapshot(in: m.bounds, timeoutInterval: 3) { img, state in
                         self.fetching = false
                         guard let img = img, state == 0 else {
                             self.status = "底图截图失败，稍后重试"
