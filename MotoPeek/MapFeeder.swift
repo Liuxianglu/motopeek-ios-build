@@ -13,10 +13,11 @@ import ObjectiveC
 final class MapFeeder: NSObject, ObservableObject {
     static let shared = MapFeeder()
 
-    // 网格规格：112×112，每格 10 米 → 覆盖约 1.12 公里见方
-    private let N = 112
-    private let metersPerCell: Float = 10.0
-    private let shotSize: CGFloat = 400
+    // 网格规格：224×224，每格 5 米 → 覆盖约 1.12 公里见方（视野不变，色块尺寸减半）
+    // 固件 v1.4.19 的 RMAP_MAX_N 已放宽到 256；两端必须配套。
+    private let N = 224
+    private let metersPerCell: Float = 5.0
+    private let shotSize: CGFloat = 560
     private let TYPE_MAP = 1
     private var mapId: UInt8 = 0
 
@@ -25,6 +26,9 @@ final class MapFeeder: NSObject, ObservableObject {
     private var lastCenter: CLLocationCoordinate2D?
     private var lastStyle = -1
     private var fetching = false
+    /// 上一批地图已排队但圆屏还没回 K,1,id 确认。
+    /// 期间禁止再截图：sendMapBulk 会整批替换队列，固件组装状态被新 id 重置就永远收不齐。
+    private var awaitingConfirm = false
     private let worker = DispatchQueue(label: "motopeek.map", qos: .userInitiated)
     private var offscreen: MAMapView?
     private var container: UIView?
@@ -61,11 +65,18 @@ final class MapFeeder: NSObject, ObservableObject {
 
     /// 固件收齐 'M' 包后回 "K,1,id"；收到即表示真实地图已在圆屏生效
     func confirmReceived() {
+        awaitingConfirm = false
         status = "底图：圆屏已确认接收（真实地图生效）"
     }
 
     private func capture(center: CLLocationCoordinate2D, force: Bool) {
         guard !fetching, router.keyReady else { return }
+        // 上一批还在等圆屏确认时不要重截，避免整批替换导致固件永远组装不完整。
+        // 45 秒兜底：回执丢失/断链后放行重发，不把状态永久卡死。
+        if awaitingConfirm {
+            if Date().timeIntervalSince(lastSendAt) < 45 { return }
+            awaitingConfirm = false
+        }
         fetching = true
         lastCenter = center
         lastStyle = ScreenSettings.shared.style
@@ -163,6 +174,7 @@ final class MapFeeder: NSObject, ObservableObject {
             off += len; seq += 1
         }
         ble.sendMapBulk(parts)
+        awaitingConfirm = true
         status = "底图：已排队 \(partCount) 包，等待圆屏确认"
         lastSendAt = Date()
         fetching = false
