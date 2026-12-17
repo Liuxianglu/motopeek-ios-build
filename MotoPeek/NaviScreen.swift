@@ -446,6 +446,8 @@ struct PeekNaviScreen: View {
     private var specialStatus: String {
         let s = router.status
         if s.contains("偏航") || s.contains("拥堵") || s.contains("失败") || s.contains("规划") { return s }
+        // SDK 首帧还没到时明确显示原因，不把「—」当成正常状态糊过去
+        if !router.naviInfoReceived { return "等待高德导航数据 · 检查定位或改用模拟导航" }
         return router.simulating ? "模拟导航 · \(router.simSpeed) km/h" : ""
     }
     private func exitNavi() {
