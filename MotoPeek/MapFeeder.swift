@@ -112,7 +112,11 @@ final class MapFeeder: NSObject, ObservableObject {
         DispatchQueue.main.async {
             let v = UIView(frame: CGRect(x: -1000, y: -1000, width: self.shotSize, height: self.shotSize))
             v.addSubview(m); v.isHidden = true
-            UIApplication.shared.keyWindow?.addSubview(v)
+            let win = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+                .first { $0.isKeyWindow }
+            win?.addSubview(v)
             self.container = v
         }
     }
@@ -124,7 +128,7 @@ final class MapFeeder: NSObject, ObservableObject {
 
         var payload = Data()
         payload.append(contentsOf: [1])                       // version
-        payload.append(contentsOf: u16(n))                    // grid N
+        payload.append(contentsOf: u16(UInt16(n)))             // grid N
         payload.append(contentsOf: u16(UInt16(metersPerCell * 10))) // 每格分米
         payload.append(contentsOf: i32(Int32((gcj.lat * 1e6).rounded())))
         payload.append(contentsOf: i32(Int32((gcj.lng * 1e6).rounded())))
@@ -140,7 +144,7 @@ final class MapFeeder: NSObject, ObservableObject {
             let len = min(packetSize, total - off)
             var p = [UInt8]()
             p.append(0x4D)                                    // 'M' bulk
-            p.append(TYPE_MAP)
+            p.append(UInt8(TYPE_MAP))
             p.append(mapId)
             p.append(contentsOf: u16(UInt16(partCount)))
             p.append(contentsOf: u16(UInt16(seq)))
