@@ -89,6 +89,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var naviRemainSeconds = -1
     @Published var naviETA = "--:--"
     @Published var naviSpeedKmh = 0
+    /// SDK 首帧 updateNaviInfo 是否已到（用于区分「定位没数据」与「回调链路故障」）
+    @Published var naviInfoReceived = false
     @Published var naviLaneImage: UIImage?
     @Published var naviCrossImage: UIImage?
     @Published var showArrived = false
@@ -343,6 +345,17 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             return
         }
         status = emulate ? "模拟导航中 · \(simSpeed) km/h（跑完整路线）" : "导航中（高德实时路况）"
+        // 算路结果本身是真实数据：先填 HUD 的剩余里程/耗时/ETA，
+        // 避免 SDK 首帧 updateNaviInfo 未到（室内无 GPS 定位）时顶卡全是「—」。
+        // 之后 onNaviInfo 每秒覆盖为实时值；没有定位数据时保持全程值不虚报递减。
+        naviInfoReceived = false
+        naviRemainMeters = opt.meters
+        naviRemainSeconds = opt.seconds
+        let ef = DateFormatter(); ef.dateFormat = "HH:mm"
+        naviETA = ef.string(from: Date().addingTimeInterval(Double(opt.seconds)))
+        if naviInstruction.isEmpty {
+            naviInstruction = destinationName.isEmpty ? "沿 \(opt.label) 路线行驶" : "前往 \(destinationName)"
+        }
         showNaviScreen = true                 // 跳转到与 MotoNav 一致的导航界面
         tick?.invalidate()
         tick = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.tickFn() }
@@ -389,6 +402,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         simulating = false
         navigating = false
         simulationPaused = false
+        naviInfoReceived = false
         naviLaneImage = nil; naviCrossImage = nil
         let arrived = msg.contains("到达")
         if arrived {
@@ -453,6 +467,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let remain = Int(n.routeRemainDistance)
         remainText = remain >= 1000 ? String(format: "%.1fkm", Double(remain) / 1000) : "\(remain)m"
         // 同步给导航页 HUD
+        naviInfoReceived = true
         naviTurnDir = dir
         naviTurnMeters = Int(n.segmentRemainDistance)
         naviInstruction = lastInstruction
