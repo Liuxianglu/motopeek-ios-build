@@ -32,6 +32,8 @@ struct ContentView: View {
         .sheet(isPresented: $showWeatherKey) { WeatherKeyView() }
         .sheet(isPresented: $showKeySetup) { KeySetupView() }
         .sheet(isPresented: $showScreenSettings) { ScreenSettingsView() }
+        // 点「开始导航 / 模拟导航」跳到与 MotoNav 一致的导航界面
+        .fullScreenCover(isPresented: $router.showNaviScreen) { PeekNaviScreen() }
         .onAppear {
             sync.start()
             settings.pushAll()          // 连接后用当前设置补齐固件
