@@ -19,6 +19,7 @@
 		A1000000000000000000000A /* QWeather.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000C /* QWeather.swift */; };
 		A1000000000000000000000B /* ScreenSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000D /* ScreenSettings.swift */; };
 		A1000000000000000000000C /* MapFeeder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* MapFeeder.swift */; };
+		A1000000000000000000000F /* NaviScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000F /* NaviScreen.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -36,6 +37,7 @@
 		A2000000000000000000000C /* QWeather.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QWeather.swift; sourceTree = "<group>"; };
 		A2000000000000000000000D /* ScreenSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenSettings.swift; sourceTree = "<group>"; };
 		A2000000000000000000000E /* MapFeeder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapFeeder.swift; sourceTree = "<group>"; };
+		A2000000000000000000000F /* NaviScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NaviScreen.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,6 +73,7 @@
 				A2000000000000000000000C /* QWeather.swift */,
 				A2000000000000000000000D /* ScreenSettings.swift */,
 				A2000000000000000000000E /* MapFeeder.swift */,
+				A2000000000000000000000F /* NaviScreen.swift */,
 				A20000000000000000000009 /* Assets.xcassets */,
 				A20000000000000000000007 /* Info.plist */,
 			);
@@ -165,6 +168,7 @@
 				A1000000000000000000000A /* QWeather.swift in Sources */,
 				A1000000000000000000000B /* ScreenSettings.swift in Sources */,
 				A1000000000000000000000C /* MapFeeder.swift in Sources */,
+				A1000000000000000000000F /* NaviScreen.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -224,7 +228,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MotoPeek/Info.plist;
@@ -239,7 +243,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.6;
+				MARKETING_VERSION = 1.0.7;
 				PRODUCT_BUNDLE_IDENTIFIER = com.motopeek.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -254,7 +258,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MotoPeek/Info.plist;
@@ -269,7 +273,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.6;
+				MARKETING_VERSION = 1.0.7;
 				PRODUCT_BUNDLE_IDENTIFIER = com.motopeek.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
