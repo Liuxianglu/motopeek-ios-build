@@ -14,7 +14,8 @@ import AMapSearchKit
 // 参考老版 New-MotoNav 的成熟实现，替换为高德 iOS SDK：
 //  - 高德「输入提示」搜索地点，驾车算路（躲避拥堵 + 实时路况 + 不走高速，贴近摩托）
 //  - 一次规划最多 3 条方案供选择；模拟导航用 SDK startEmulatorNavi 跑完整路线（60/100/120 km/h）
-//  - SDK 导航回调翻译成我们自己圆屏固件的协议：#NV / #RT / #SP / C（保留马里奥风格导航页）
+//  - SDK 导航回调翻译成 NavBase 圆屏协议：方向串 "L,120"（橙环）、#e（剩余/ETA）、#v（车速）、
+//    C（清屏）、A,0（到达）、#z,1（巡航）；光栅底图/真实路线由 MapFeeder 走 'M' bulk 下发。
 
 struct SearchHit: Identifiable {
     let id = UUID()
@@ -116,7 +117,12 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var lastDir = "S"
     private var lastInstruction = ""
     private var remainSeconds = 0
-    private var lastRT = ""
+    /// NavBase 圆屏命令去重
+    private var lastGuidance = ""
+    private var lastTrip = ""
+    private var lastRoadText = ""
+    private var lastBottomText = ""
+    private var lastRouteKey = ""
 
     override init() {
         amapKey = UserDefaults.standard.string(forKey: "motopeek.amapkey") ?? ""
@@ -152,25 +158,15 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         here = c
         hereGCJ = RoutePlanner.wgsToGcj(c.coordinate.latitude, c.coordinate.longitude)
         myCoord = c.coordinate
-        // 真实地图：定位变化时让 MapFeeder 抓当前位置的真实地图（巡航/导航都显示真实路况）
-        MapFeeder.shared.onLocation(c.coordinate)
-        if !navigating {
-            let kmh = max(0, Int((c.speed < 0 ? 0 : c.speed) * 3.6))
-            ble.send("#SP,\(kmh)")
-        }
-        // 给圆屏下发当前真实位置/朝向/车速，圆屏据此把真实地图移到中心、车头朝上
-        pushPose(c)
-    }
-
-    /// #p,纬度*1e7,经度*1e7,朝向度,车速km/h —— 车固定在圆屏中心，地图按此平移旋转
-    private func pushPose(_ c: CLLocation) {
-        guard let g = hereGCJ else { return }
-        let lat7 = Int32((g.lat * 10_000_000).rounded())
-        let lng7 = Int32((g.lng * 10_000_000).rounded())
-        let crs = c.course < 0 ? 0 : c.course
-        let hdg = Int(crs.rounded())
         let kmh = max(0, Int((c.speed < 0 ? 0 : c.speed) * 3.6))
-        ble.send("#p,\(lat7),\(lng7),\(hdg),\(kmh)")
+        let bearing = c.course < 0 ? 0 : c.course
+        // NavBase 位姿：#p,frameId,x分米,y分米,hdg,kmh。frameId 必须与光栅/路线包头一致，
+        // 所以由 MapFeeder（持有 MapGeo.Frame）统一发，绝不在这里另拼一套经纬度协议。
+        if let g = hereGCJ {
+            MapFeeder.shared.onLocation(lat: g.lat, lng: g.lng, bearing: bearing, kmh: kmh)
+        }
+        // 巡航（无 SDK 导航数据流）时车速由系统定位补发，圆屏 HUD 才不空
+        if cruising || !navigating { ble.send("#v,\(kmh)") }
     }
 
     // MARK: - 搜索（高德输入提示）
@@ -299,8 +295,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             let first = r.routeLabels?.first(where: { !$0.content.isEmpty })?.content
             steps = (first.map { ["全程 \($0)"] } ?? []) + ["高德实时路况已应用"]
         }
-        let opt = routeOptions[i]
-        ble.send("#NV,\(clean(destinationName)),\(clean(opt.label)),\(opt.distanceText),,\(0)")
+        // NavBase 的路线来自 'M' type=2 bulk（米制差分折线），圆屏按同一米制坐标系贴路网画洋红线。
+        // 用路线 id + 点数做 key，重选/重算路时自动重发。
+        _ = MapFeeder.shared.onRoute(key: "\(opt.id)-\(routeCoords.count)", coords: routeCoords)
     }
 
     // MARK: - 模拟导航（SDK 引擎沿真实路线跑完整程）
@@ -329,15 +326,20 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             _ = m.selectNaviRoute(withRouteID: routeOptions[selectedRouteIndex].id)
         }
         finishing = false
-        ble.send("C")                       // 先清掉上一程（C 会让 nav.active=false）
-        // 立即告诉圆屏进入导航页（不依赖 SDK 首个 onNaviInfo 回调，避免"点开始导航屏幕没反应"）
+        ble.send("C")                       // NavBase：清掉上一程并回到待机
         let opt = routeOptions[selectedRouteIndex]
-        ble.send("#NV,\(clean(destinationName)),准备出发,\(opt.distanceText),,\(RoutePlanner.turnCode(lastDir))")
+        // 方向串立刻建立 inNav=true，圆屏进导航页；"S,999" 表示直行、离路口很远（不触发橙环）
+        ble.send("S,999")
         simulating = emulate
         navigating = true
-        lastRT = ""
-        // 真实地图：开始导航时立刻抓当前位置底图
+        // 真实光栅底图 + 真实路线折线：不依赖 SDK 首个回调
+        _ = MapFeeder.shared.onRoute(key: "\(opt.id)-\(routeCoords.count)", coords: routeCoords)
         MapFeeder.shared.start()
+        let ef0 = DateFormatter(); ef0.dateFormat = "HH:mm"
+        let hhmm = ef0.string(from: Date().addingTimeInterval(Double(opt.seconds)))
+            .split(separator: ":").map { Int($0) ?? 0 }
+        ble.send("#e,\(opt.meters),\(hhmm[0] * 100 + hhmm[1]),0")
+        ble.send("#v,0")
         let ok: Bool
         if emulate {
             m.setEmulatorNaviSpeed(Int32(simSpeed))
@@ -348,7 +350,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         if !ok {
             simulating = false; navigating = false
             status = "导航没能开始，请确认已选路线、定位与 Key"
-            ble.send("#NV,\(clean(destinationName)),导航启动失败,0,,0")
+            ble.send("C")
+            MapFeeder.shared.stop()
             return
         }
         status = emulate ? "模拟导航中 · \(simSpeed) km/h（跑完整路线）" : "导航中（高德实时路况）"
@@ -365,6 +368,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         if naviInstruction.isEmpty {
             naviInstruction = destinationName.isEmpty ? "沿 \(opt.label) 路线行驶" : "前往 \(destinationName)"
         }
+        pushGuidance(dist: 999)               // 首帧就有方向串 + #e，橙环/HUD 状态自洽
         showNaviScreen = true                 // 跳转到与 MotoNav 一致的导航界面
         tick?.invalidate()
         tick = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.tickFn() }
@@ -375,18 +379,18 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         guard navigating, !finishing, !simulationPaused, speedMps > 0.5, baseDist > 0 else { return }
         let el = Date().timeIntervalSince(baseAt)
         if el < 1.2 {
-            pushNV(dist: max(0, Int(Double(baseDist) - speedMps * el)))
+            pushGuidance(dist: max(0, Int(Double(baseDist) - speedMps * el)))
         }
     }
 
-    // MARK: - 巡航（只下发状态，圆屏显示地图）
+    // MARK: - 巡航（地图 + 车速，无路线）
     func startCruise() {
         guard keyReady else { status = "请先填写高德 Key"; return }
         cruising = true
         ble.send("C")
-        ble.send("#NV,巡航,沿当前道路行驶,0,,0")
-        MapFeeder.shared.start()            // 巡航也抓当前位置真实底图
-        status = "巡航中：圆屏显示当前位置真实地图与车速"
+        ble.send("#z,1")                    // NavBase 巡航：inNav=true 且隐藏路线/终点
+        MapFeeder.shared.start()            // 巡航也准备当前位置光栅底图
+        status = "巡航中：圆屏显示当前位置罪恶都市光栅地图与车速"
     }
     func stopCruise() { cruising = false; end() }
 
@@ -394,7 +398,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     func end() {
         finish("导航已结束")
-        ble.send("#RT,")                    // 清空圆屏路线
+        ble.send("#z,0")
+        MapFeeder.shared.clearRoute()
+        MapFeeder.shared.stop()
         mapCoords = []; routeCoords = []; destCoord = nil
         routeOptions = []; steps = []
         selectedRouteIndex = 0
@@ -423,7 +429,17 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         }
         tick?.invalidate(); tick = nil
         AMapNaviDriveManager.sharedInstance().stopNavi()   // 可能同步触发结束回调，finishing 挡重入
-        ble.send("C")
+        if arrived {
+            ble.send("A,0")                 // NavBase 的到达特效由方向串 "A" 触发
+            let gen = naviGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let self = self, self.naviGeneration == gen, !self.navigating else { return }
+                self.ble.send("C")
+            }
+        } else {
+            ble.send("C")
+        }
+        MapFeeder.shared.stop()
         status = msg
         finishing = false
     }
@@ -488,64 +504,64 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         naviRemainSeconds = remainSeconds
         let ef = DateFormatter(); ef.dateFormat = "HH:mm"
         naviETA = ef.string(from: Date().addingTimeInterval(Double(remainSeconds)))
-        pushNV(dist: Int(n.segmentRemainDistance))
+        // 路线变化（偏航重算 / 换方案）时重发 type=2 折线
+        let m = AMapNaviDriveManager.sharedInstance()
+        if let r = m.naviRoute {
+            let rk = "\(m.naviRouteID):\(r.routeUID):\(r.routeLength)"
+            if rk != lastRouteKey {
+                let coords = r.routeCoordinates.map {
+                    CLLocationCoordinate2D(latitude: Double($0.latitude), longitude: Double($0.longitude))
+                }
+                if MapFeeder.shared.onRoute(key: rk, coords: coords) { lastRouteKey = rk }
+            }
+        }
+        pushGuidance(dist: Int(n.segmentRemainDistance))
     }
 
     fileprivate func onNaviLocation(_ l: AMapNaviLocation?) {
         guard let l = l, navigating, !finishing else { return }
-        // 高德 speed 单位是 m/s，转成 km/h 发圆屏
-        speedMps = max(0, Double(l.speed))
-        let kmh = Int((speedMps * 3.6).rounded())
+        // 与 MotoNav 一致：AMapNaviLocation.speed 单位 km/h
+        let kmh = max(0, Int(l.speed))
+        speedMps = simulationPaused ? 0 : Double(kmh) / 3.6
         naviSpeedKmh = kmh
-        ble.send("#SP,\(kmh)")
+        ble.send("#v,\(kmh)")
         if let c = l.coordinate {
             let car = CLLocationCoordinate2D(latitude: Double(c.latitude), longitude: Double(c.longitude))
             myCoord = car
-            projectRoute(car: car)
+            MapFeeder.shared.onLocation(lat: car.latitude, lng: car.longitude,
+                                        bearing: Double(l.heading), kmh: kmh)
         }
     }
 
-    /// #NV,路名,指令,距离,eta,转向码  →  固件马里奥导航页
-    private func pushNV(dist: Int) {
+    /// NavBase 圆屏协议：方向串 "<dir>,<米>" 驱动大箭头页和橙环；
+    /// "#e,剩余米,HHMM,红绿灯数" 驱动地图页 HUD 的剩余里程 / 到达时间。
+    private func pushGuidance(dist: Int) {
         let d = dist >= 1000 ? (dist + 50) / 100 * 100 : dist
-        let distTxt = d >= 1000 ? String(format: "%.1fkm", Double(d) / 1000) : "\(d)m"
-        let f = DateFormatter(); f.dateFormat = "HH:mm"
-        let eta = f.string(from: Date().addingTimeInterval(Double(remainSeconds)))
-        ble.send("#NV,\(clean(destinationName)),\(clean(lastInstruction)),\(distTxt),\(eta),\(RoutePlanner.turnCode(lastDir))")
-    }
+        let wireDir = lastDir == "A" ? "S" : lastDir
+        let msg = "\(wireDir),\(d)"
+        if msg != lastGuidance { lastGuidance = msg; ble.send(msg) }
 
-    /// 把高德路线坐标投影成圆屏绝对坐标（车固定在 233,300，车头朝上），下发 #RT
-    private func projectRoute(car: CLLocationCoordinate2D) {
-        guard routeCoords.count >= 2 else { return }
-        var best = 0, bestD = CLLocationDistanceMax
-        for (i, p) in routeCoords.enumerated() {
-            let d = RoutePlanner.distM(car.latitude, car.longitude, p.latitude, p.longitude)
-            if d < bestD { bestD = d; best = i }
+        let rm = naviRemainMeters >= 0 ? naviRemainMeters : (routeOptions.first?.meters ?? 0)
+        let roundedRm = rm >= 1000 ? (rm + 50) / 100 * 100 : rm
+        let eta = Calendar.current.date(byAdding: .second,
+                                        value: max(0, naviRemainSeconds), to: Date()) ?? Date()
+        let hh = Calendar.current.component(.hour, from: eta)
+        let mm = Calendar.current.component(.minute, from: eta)
+        let trip = "#e,\(roundedRm),\(hh * 100 + mm),0"
+        if trip != lastTrip { lastTrip = trip; ble.send(trip) }
+
+        // 'B' 文字位图：大箭头页的 slot 0 路名 / slot 1 底部信息（地图页 HUD 用 #e，不受影响）
+        let road = lastInstruction.isEmpty ? clean(destinationName) : clean(lastInstruction)
+        if road != lastRoadText {
+            lastRoadText = road
+            TextImage.send(slot: 0, road, maxW: 290, size: 26, minSize: 18)
         }
-        // 用路线走向算朝向（不依赖 heading 类型）
-        let p0 = routeCoords[best]
-        let p1 = routeCoords[min(best + 2, routeCoords.count - 1)]
-        let (ex, ny) = RoutePlanner.offset(from: p0, to: p1)
-        var course = atan2(ex, ny) * 180 / .pi
-        if course < 0 { course += 360 }
-        let a = course * .pi / 180, sa = sin(a), ca = cos(a)
-
-        var pts: [CLLocationCoordinate2D] = [car]
-        let step = max(1, (routeCoords.count - 1 - best) / 9)
-        var i = best
-        while i < routeCoords.count && pts.count < 11 { pts.append(routeCoords[i]); i += step }
-
-        var out = ["#RT"]
-        for p in pts {
-            let (dx, dy) = RoutePlanner.offset(from: car, to: p)
-            let forward = dx * sa + dy * ca
-            let right = dx * ca - dy * sa
-            let sx = max(20, min(446, 233 + Int(right * 1.1)))
-            let sy = max(20, min(446, 300 - Int(forward * 1.1)))
-            out.append("\(sx),\(sy)")
+        let km = rm >= 1000 ? String(format: "%.1fkm", Double(rm) / 1000) : "\(rm)m"
+        let bottom = String(format: "%@ · %02d:%02d到达", km, hh, mm)
+        if bottom != lastBottomText {
+            lastBottomText = bottom
+            TextImage.send(slot: 1, bottom, maxW: 240, size: 19, minSize: 15)
         }
-        let joined = out.joined(separator: ",")
-        if joined != lastRT { lastRT = joined; ble.send(joined) }
     }
 
     // MARK: - 工具
