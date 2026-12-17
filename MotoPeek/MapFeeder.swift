@@ -59,6 +59,11 @@ final class MapFeeder: NSObject, ObservableObject {
         capture(center: c, force: true)
     }
 
+    /// 固件收齐 'M' 包后回 "K,1,id"；收到即表示真实地图已在圆屏生效
+    func confirmReceived() {
+        status = "底图：圆屏已确认接收（真实地图生效）"
+    }
+
     private func capture(center: CLLocationCoordinate2D, force: Bool) {
         guard !fetching, router.keyReady else { return }
         fetching = true
@@ -78,8 +83,9 @@ final class MapFeeder: NSObject, ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                     m.takeSnapshot(in: m.bounds, timeoutInterval: 3) { img, state in
                         self.fetching = false
-                        guard let img = img, state == 0 else {
-                            self.status = "底图截图失败，稍后重试"
+                        // 高德 SDK 各版本 state 语义不一，拿到图片就继续，不因 state != 0 丢弃
+                        guard let img = img else {
+                            self.status = "底图截图失败（state=\(state)），稍后重试"
                             return
                         }
                         self.encodeAndSend(img, center: center, gcj: gcj)
@@ -157,7 +163,7 @@ final class MapFeeder: NSObject, ObservableObject {
             off += len; seq += 1
         }
         ble.sendMapBulk(parts)
-        status = "底图：已推送真实地图（\(n)×\(n)，\(partCount) 包）"
+        status = "底图：已排队 \(partCount) 包，等待圆屏确认"
         lastSendAt = Date()
         fetching = false
     }
