@@ -22,6 +22,7 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var peripheral: CBPeripheral?
     private var rxChar: CBCharacteristic?
     private var pending: [Data] = []          // 命令队列（导航等优先命令）
+    private var mapPending: [Data] = []       // 真实地图 bulk 包（中优先级：低于导航命令，高于封面）
     private var coverPending: [Data] = []     // 封面二进制包低优先级队列，避免饿死导航
     private var sending = false
     private var sendTimeout: Timer?           // 防止 peripheralIsReady 回调丢失导致永久卡死
@@ -87,6 +88,7 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         clearSendTimeout()
         sending = false
         pending.removeAll()
+        mapPending.removeAll()
         coverPending.removeAll()
         clockTimer?.invalidate()
         // 重连同样先查系统已连接设备，避免 HID 已连接导致扫描不到
@@ -155,10 +157,13 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // sending 永久卡在 true，导致除第一条外的所有命令（尤其导航）永远发不出去。
     private func pump() {
         guard connected, let ch = rxChar, let p = peripheral, !sending else { return }
-        // 优先发命令队列，其次封面包（封面永远不阻塞导航）
+        // 优先发命令队列，其次地图包，最后封面包（封面永远不阻塞导航/地图）
+        // 同时记住这条包来自哪个队列：缓冲满时要退回原队列队首，不能被塞进命令队列。
         let d: Data
-        if !pending.isEmpty { d = pending.removeFirst() }
-        else if !coverPending.isEmpty { d = coverPending.removeFirst() }
+        let source: Int   // 0=pending 1=mapPending 2=coverPending
+        if !pending.isEmpty { d = pending.removeFirst(); source = 0 }
+        else if !mapPending.isEmpty { d = mapPending.removeFirst(); source = 1 }
+        else if !coverPending.isEmpty { d = coverPending.removeFirst(); source = 2 }
         else { return }
 
         if p.canSendWriteWithoutResponse {
@@ -172,8 +177,12 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 armSendTimeout()
             }
         } else {
-            // 缓冲满：入队首，等 peripheralIsReady 再发
-            pending.insert(d, at: 0)
+            // 缓冲满：退回原队列队首，保持既定优先级归属，等 peripheralIsReady 再发
+            switch source {
+            case 1: mapPending.insert(d, at: 0)
+            case 2: coverPending.insert(d, at: 0)
+            default: pending.insert(d, at: 0)
+            }
             sending = true
             armSendTimeout()
         }
@@ -238,6 +247,14 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         // 封面包进低优先级队列，排在导航等命令之后，避免 400 包饿死导航
         coverPending = coverChunks
         note("封面已排队 \(coverChunks.count) 包")
+        pump()
+    }
+
+    /// 真实地图 bulk 包（'M' 开头），整批替换地图队列；导航文字命令仍优先
+    func sendMapBulk(_ packets: [[UInt8]]) {
+        guard connected, rxChar != nil else { note("未连接，丢弃地图"); return }
+        mapPending = packets.map { Data($0) }
+        note("地图已排队 \(packets.count) 包")
         pump()
     }
 
