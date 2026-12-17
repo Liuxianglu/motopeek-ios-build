@@ -382,7 +382,6 @@ struct PeekNaviScreen: View {
     @StateObject private var drive = PeekDriveController()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-    @State private var confirmClose = false
     @State private var panelHeights = PeekPanelHeights()
 
     private var nightMap: Bool {
@@ -403,7 +402,7 @@ struct PeekNaviScreen: View {
                                onOverview: drive.toggleOverview,
                                onMute: { router.voiceMuted.toggle() },
                                onNight: { settings.night = nightMap ? 1 : 2 },
-                               onSettings: { dismiss() },
+                               onSettings: { router.showNaviScreen = false },
                                onEnd: exitNavi,
                                onPause: { router.toggleSimulationPause() },
                                onCycleSpeed: { router.cycleSimulationSpeed() },
@@ -411,19 +410,9 @@ struct PeekNaviScreen: View {
                                onLayout: { panelHeights = $0 })
             }
         }
-        .onAppear { drive.onClose = { confirmClose = true } }
-        .alert("退出导航？", isPresented: $confirmClose) {
-            Button("退出导航", role: .destructive) { exitNavi() }
-            Button("继续导航", role: .cancel) {}
-        }
+        // 弹窗只挂在 PeekNavOverlay 一层：父层再挂 alert/dialog 会覆盖子层呈现。
+        // showUIElements=false 时高德自带 close/more 按钮不存在，父层那套本来也用不到。
         .onChange(of: router.showNaviScreen) { now in if !now { dismiss() } }
-        .confirmationDialog("导航选项", isPresented: $drive.showMore, titleVisibility: .hidden) {
-            Button(drive.isOverview ? "回到车头跟随" : "看全程") { drive.toggleOverview() }
-            Button(drive.trafficOn ? "关掉路况颜色" : "显示路况颜色") { drive.toggleTraffic() }
-            Button("返回首页修改设置") { dismiss() }
-            Button("退出导航", role: .destructive) { exitNavi() }
-            Button("取消", role: .cancel) {}
-        }
     }
 
     private var readout: PeekNaviReadout {
@@ -445,7 +434,8 @@ struct PeekNaviScreen: View {
     /// 只在有真实特殊状态时显示状态条，普通导航中不虚构提示
     private var specialStatus: String {
         let s = router.status
-        if s.contains("偏航") || s.contains("拥堵") || s.contains("失败") || s.contains("规划") { return s }
+        if s.contains("偏航") || s.contains("拥堵") || s.contains("失败")
+            || s.contains("正在重新规划") || s.contains("没能开始") { return s }
         // SDK 首帧还没到时明确显示原因，不把「—」当成正常状态糊过去
         if !router.naviInfoReceived { return "等待高德导航数据 · 检查定位或改用模拟导航" }
         return router.simulating ? "模拟导航 · \(router.simSpeed) km/h" : ""
@@ -453,6 +443,7 @@ struct PeekNaviScreen: View {
     private func exitNavi() {
         router.dismissArrival()
         router.end()
-        dismiss()
+        // 不显式 dismiss：showNaviScreen 置 false 后由 .onChange 统一收起，
+        // 避免与 SwiftUI 自身的 fullScreenCover 呈现竞争导致界面残留。
     }
 }
