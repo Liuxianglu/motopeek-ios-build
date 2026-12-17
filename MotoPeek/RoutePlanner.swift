@@ -111,6 +111,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var baseAt = Date()
     private var speedMps = 0.0
     private var finishing = false
+    /// 每次 startNavi 递增，用于丢弃上一程迟到的结束回调（stopNavi 可能异步触发）
+    private var naviGeneration = 0
     private var lastDir = "S"
     private var lastInstruction = ""
     private var remainSeconds = 0
@@ -314,8 +316,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     }
 
     private func startNavi(emulate: Bool) {
+        guard routeOptions.indices.contains(selectedRouteIndex) else {
+            status = "请先搜索目的地并选一条路线"; return
+        }
         let m = AMapNaviDriveManager.sharedInstance()
         attachNavi()
+        naviGeneration += 1
+        naviCb.generation = naviGeneration
         finishing = true          // 先屏蔽 stopNavi 可能同步触发的结束回调
         m.stopNavi()
         if routeOptions.indices.contains(selectedRouteIndex) {
@@ -348,6 +355,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         // 算路结果本身是真实数据：先填 HUD 的剩余里程/耗时/ETA，
         // 避免 SDK 首帧 updateNaviInfo 未到（室内无 GPS 定位）时顶卡全是「—」。
         // 之后 onNaviInfo 每秒覆盖为实时值；没有定位数据时保持全程值不虚报递减。
+        // 清掉上一程 HUD 残留，避免第二程开头显示旧路名/旧转向/旧车速
+        naviTurnDir = "S"; naviTurnMeters = -1; naviInstruction = ""; naviSpeedKmh = 0
         naviInfoReceived = false
         naviRemainMeters = opt.meters
         naviRemainSeconds = opt.seconds
@@ -363,7 +372,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     /// 两次 SDK 回调之间按车速推算剩余距离，圆屏数字更顺
     private func tickFn() {
-        guard navigating, !finishing, speedMps > 0.5, baseDist > 0 else { return }
+        guard navigating, !finishing, !simulationPaused, speedMps > 0.5, baseDist > 0 else { return }
         let el = Date().timeIntervalSince(baseAt)
         if el < 1.2 {
             pushNV(dist: max(0, Int(Double(baseDist) - speedMps * el)))
@@ -388,11 +397,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         ble.send("#RT,")                    // 清空圆屏路线
         mapCoords = []; routeCoords = []; destCoord = nil
         routeOptions = []; steps = []
+        selectedRouteIndex = 0
     }
 
-    /// SDK 到达/模拟结束回调入口：只有确实在导航中才结算，避免换目的地/算路 stopNavi 误触发
-    fileprivate func finishFromCallback(_ msg: String) {
-        guard navigating else { return }
+    /// SDK 到达/模拟结束回调入口：generation 必须等于当前这一程，
+    /// 否则是上一程 stopNavi 的迟到回调，绝不能结算成「已到达目的地」。
+    fileprivate func finishFromCallback(_ msg: String, gen: Int) {
+        guard navigating, gen == naviGeneration else { return }
         finish(msg)
     }
 
@@ -427,8 +438,10 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     func toggleSimulationPause() {
         guard navigating, simulating else { return }
         simulationPaused.toggle()
-        if simulationPaused { AMapNaviDriveManager.sharedInstance().pauseNavi() }
-        else { AMapNaviDriveManager.sharedInstance().resumeNavi() }
+        if simulationPaused {
+            speedMps = 0                       // 暂停期间不再按车速往前推算距离
+            AMapNaviDriveManager.sharedInstance().pauseNavi()
+        } else { AMapNaviDriveManager.sharedInstance().resumeNavi() }
     }
     func cycleSimulationSpeed() {
         guard navigating, simulating else { return }
@@ -617,6 +630,8 @@ private final class SearchCallbacks: NSObject {
 // MARK: - 高德导航回调（运行时登记协议）
 private final class NaviCallbacks: NSObject {
     weak var owner: RoutePlanner?
+    /// 由 RoutePlanner.startNavi 在每次启动导航时同步写入
+    var generation = 0
     override init() {
         super.init()
         class_addProtocol(NaviCallbacks.self, AMapNaviDriveManagerDelegate.self)
@@ -636,15 +651,24 @@ private final class NaviCallbacks: NSObject {
     @objc(driveManager:updateNaviLocation:)
     func naviLoc(_ m: AMapNaviDriveManager, location: AMapNaviLocation?) { onMain { $0.onNaviLocation(location) } }
     @objc(driveManagerDidEndEmulatorNavi:)
-    func emuEnd(_ m: AMapNaviDriveManager) { onMain { $0.finishFromCallback("模拟导航到达终点") } }
+    func emuEnd(_ m: AMapNaviDriveManager) {
+        let g = generation                 // 在回调线程捕获，落主队列时再比对当前 generation
+        onMain { $0.finishFromCallback("模拟导航到达终点", gen: g) }
+    }
     @objc(driveManagerOnArrivedDestination:)
-    func arrived(_ m: AMapNaviDriveManager) { onMain { $0.finishFromCallback("已到达目的地") } }
+    func arrived(_ m: AMapNaviDriveManager) {
+        let g = generation
+        onMain { $0.finishFromCallback("已到达目的地", gen: g) }
+    }
     @objc(driveManager:playNaviSoundString:soundStringType:)
     func sound(_ m: AMapNaviDriveManager, text: String?, type: Int) {
         onMain { $0.speak(text) }
     }
     @objc(driveManagerIsNaviSoundPlaying:)
-    func soundPlaying(_ m: AMapNaviDriveManager) -> Bool { owner?.speechSpeaking ?? false }
+    func soundPlaying(_ m: AMapNaviDriveManager) -> Bool {
+        guard Thread.isMainThread else { return false }
+        return owner?.speechSpeaking ?? false
+    }
     @objc(driveManagerNeedRecalculateRouteForYaw:)
     func yaw(_ m: AMapNaviDriveManager) { onMain { $0.status = "偏航，正在重新规划…" } }
     @objc(driveManagerNeedRecalculateRouteForTrafficJam:)
