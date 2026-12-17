@@ -69,8 +69,8 @@ final class MapFeeder: NSObject, ObservableObject {
         let gcj = RoutePlanner.wgsToGcj(center.latitude, center.longitude)
         worker.async { [weak self] in
             guard let self = self else { return }
-            self.buildOffscreenIfNeeded()
             DispatchQueue.main.async {
+                self.buildOffscreenIfNeeded()   // MAMapView/UIView 必须在主线程创建
                 guard serial == self.captureSerial, let m = self.offscreen else { self.fetching = false; return }
                 m.setCenter(CLLocationCoordinate2D(latitude: gcj.lat, longitude: gcj.lng), animated: false)
                 m.zoomLevel = self.zoomForMeters(Double(self.N) * Double(self.metersPerCell), lat: gcj.lat, size: self.shotSize)
@@ -108,17 +108,19 @@ final class MapFeeder: NSObject, ObservableObject {
         class_addProtocol(MapFeeder.self, MAMapViewDelegate.self)
         m.delegate = (self as AnyObject) as? MAMapViewDelegate
         self.offscreen = m
-        // 挂到 window 上才能保证瓦片真正渲染（高德 SDK 需要视图在层级里）
-        DispatchQueue.main.async {
-            let v = UIView(frame: CGRect(x: -1000, y: -1000, width: self.shotSize, height: self.shotSize))
-            v.addSubview(m); v.isHidden = true
-            let win = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }
-                .first { $0.isKeyWindow }
-            win?.addSubview(v)
-            self.container = v
-        }
+        // 挂到 window 上才能保证瓦片真正渲染（高德 SDK 需要视图在层级里）。
+        // 注意：不能 isHidden=true 或放到屏幕外，UIKit 会跳过绘制、高德可能不拉瓦片；
+        // 用极低 alpha + 禁用交互代替，既不遮挡界面也不吃掉触摸。
+        let v = UIView(frame: CGRect(x: 0, y: 0, width: shotSize, height: shotSize))
+        v.addSubview(m)
+        v.alpha = 0.01
+        v.isUserInteractionEnabled = false
+        let win = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }
+        win?.addSubview(v)
+        self.container = v
     }
 
     /// 截图 → 语义网格 → 'M' bulk 包
