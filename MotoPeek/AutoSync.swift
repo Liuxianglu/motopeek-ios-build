@@ -382,8 +382,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         for (i, l) in lyricLines.enumerated() where l.0 <= t { idx = i }
         let a = safeLyric(lyricLines[idx].1)
         let b = idx + 1 < lyricLines.count ? safeLyric(lyricLines[idx + 1].1) : ""
-        ble.send("#LY1,\(a)")
-        ble.send("#LY2,\(b)")
+        // NavBase 没有 #LY1/#LY2：会被 #L<leadMs> 分支误解析成「关闭位置预判」，已停发
     }
 
     // MARK: - 音乐自动同步
@@ -435,8 +434,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         lyricKey = title + "|" + artist
         lyricLines = []
         lyricReady = false
-        ble.send("#LY1,")
-        ble.send("#LY2,")
+        // NavBase 无歌词文字协议，停发（见上）
         if let img = artwork {
             coverCache[title + "|" + artist] = img
             ble.sendCover(img)
@@ -524,8 +522,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         for (i, l) in lyricLines.enumerated() where l.0 <= t { idx = i }
         let a = safeLyric(lyricLines[idx].1)
         let b = idx + 1 < lyricLines.count ? safeLyric(lyricLines[idx + 1].1) : ""
-        ble.send("#LY1,\(a)")
-        ble.send("#LY2,\(b)")
+        // NavBase 没有 #LY1/#LY2：会被 #L<leadMs> 分支误解析成「关闭位置预判」，已停发
     }
 
     // 圆屏媒体键（T,M,P / T,M,N / T,M,T / T,M,V,n）
