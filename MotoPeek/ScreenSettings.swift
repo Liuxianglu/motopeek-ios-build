@@ -3,41 +3,51 @@ import SwiftUI
 
 // ============================================================================
 // 圆屏设置：7 项真功能，本地 UserDefaults 持久化 + BLE 下发固件生效。
-// 参考 MotoNav「圆屏设置」页：位置预判 / 风格 / 转向提示 / HUD / 视角 / 清爽 / 夜间配色。
-// 每次改动只下发对应的一条命令，连接建立时由 pushAll() 全量补发（固件重连也能恢复）。
+// 固件已换成 MotoNav NavBase，命令必须说 Nav 的协议：
+//   #L300（无逗号）、#t,<navTheme>,1、#n,0/1、#w,0/1、#m,0/1
+//   NavBase 不认 #TURN / #HUD / #VIEW，橙环由方向串里的 navDir/navDist 驱动。
+// Peek 的 4 个风格名映射到 NavBase 主题编号：罪恶都市=1 / 原版=0 / 极简=5 / 龙珠雷达=11
 // ============================================================================
 final class ScreenSettings: ObservableObject {
     static let shared = ScreenSettings()
     private let ble = BleLink.shared
     private let ud = UserDefaults.standard
 
+    /// Peek 风格序号 → NavBase 主题序号
+    static let navThemes = [1, 0, 5, 11]
+    var navTheme: Int { Self.navThemes[max(0, min(3, style))] }
+
     // 位置预判（毫秒）：0=关闭 / 300=0.3秒 / 600=0.6秒
     @Published var lead: Int {
-        didSet { ud.set(lead, forKey: "mp.lead"); send("#L,\(lead)") }
+        didSet { ud.set(lead, forKey: "mp.lead"); send("#L\(lead)") }
     }
     // 地图风格：0=罪恶都市 / 1=原版 / 2=极简 / 3=龙珠雷达
     @Published var style: Int {
-        didSet { ud.set(style, forKey: "mp.style"); send("#t,\(style)"); onStyleChange?() }
+        didSet {
+            ud.set(style, forKey: "mp.style")
+            send(MapStyleTransfer.command(navTheme))   // "#t,<theme>,1"：换风格同时换地图数据
+            onStyleChange?()
+        }
     }
-    // 转向提示（路口图片）：开/关
+    // 转向提示（路口图片）：NavBase 无对应开关，橙环由方向串驱动，仅本地保留
     @Published var turnHint: Bool {
-        didSet { ud.set(turnHint, forKey: "mp.turn"); send("#TURN,\(turnHint ? 1 : 0)") }
+        didSet { ud.set(turnHint, forKey: "mp.turn") }
     }
-    // HUD 模式：隐藏小地图只留提示
+    // HUD 模式：隐藏小地图只留提示 → NavBase 的 #m,0 关地图回大箭头页
     @Published var hud: Bool {
-        didSet { ud.set(hud, forKey: "mp.hud"); send("#HUD,\(hud ? 1 : 0)") }
+        didSet { ud.set(hud, forKey: "mp.hud"); send("#m,\(hud ? 0 : 1)") }
     }
-    // 调整视角高低：随车速自动拉近/拉远
+    // 调整视角高低：NavBase 视角随车速自动，无对应命令
     @Published var viewZoom: Bool {
-        didSet { ud.set(viewZoom, forKey: "mp.view"); send("#VIEW,\(viewZoom ? 1 : 0)") }
+        didSet { ud.set(viewZoom, forKey: "mp.view") }
     }
     // 清爽模式：隐藏电子眼等辅助提示
     @Published var clean: Bool {
         didSet { ud.set(clean, forKey: "mp.clean"); send("#w,\(clean ? 1 : 0)") }
     }
-    // 夜间配色：0=自动(日出日落) / 1=白天 / 2=夜间
+    // 夜间配色：0=自动(日出日落) / 1=白天 / 2=夜间 → NavBase 只要 0/1
     @Published var night: Int {
-        didSet { ud.set(night, forKey: "mp.night"); send("#n,\(night)") }
+        didSet { ud.set(night, forKey: "mp.night"); sendNight() }
     }
 
     /// 风格变化回调（地图底图需要重新按新风格截图/重绘）
@@ -60,16 +70,20 @@ final class ScreenSettings: ObservableObject {
         UserDefaults.standard.object(forKey: k) == nil ? def : UserDefaults.standard.bool(forKey: k)
     }
     private func send(_ s: String) { _ = ble.send(s) }
+    private func sendNight() {
+        // 0=自动：早 6 点前 / 晚 7 点后算夜间
+        let hour = Calendar.current.component(.hour, from: Date())
+        let on = night == 2 || (night == 0 && (hour < 6 || hour >= 19))
+        send("#n,\(on ? 1 : 0)")
+    }
 
     /// 连接建立后全量补发，保证固件重连/换机后设置不丢
     func pushAll() {
-        send("#L,\(lead)")
-        send("#t,\(style)")
-        send("#TURN,\(turnHint ? 1 : 0)")
-        send("#HUD,\(hud ? 1 : 0)")
-        send("#VIEW,\(viewZoom ? 1 : 0)")
+        send("#L\(lead)")
+        send(MapStyleTransfer.command(navTheme))
+        send("#m,\(hud ? 0 : 1)")
         send("#w,\(clean ? 1 : 0)")
-        send("#n,\(night)")
+        sendNight()
     }
 
     // MARK: - 文案（界面展示用）
