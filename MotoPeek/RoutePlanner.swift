@@ -79,6 +79,15 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var destCoord: CLLocationCoordinate2D?
     @Published var myCoord: CLLocationCoordinate2D?
     @Published var remainText = ""
+    // 导航页 HUD（照 MotoNav 导航界面布局，数据来自 AMapNaviInfo / AMapNaviLocation）
+    @Published var showNaviScreen = false
+    @Published var naviTurnDir = "S"
+    @Published var naviTurnMeters = -1
+    @Published var naviInstruction = ""
+    @Published var naviRemainMeters = -1
+    @Published var naviRemainSeconds = -1
+    @Published var naviETA = "--:--"
+    @Published var naviSpeedKmh = 0
     /// 真实地图底图中心（给 MapFeeder 用）
     @Published var mapCenter: CLLocationCoordinate2D?
 
@@ -325,6 +334,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             return
         }
         status = emulate ? "模拟导航中 · \(simSpeed) km/h（跑完整路线）" : "导航中（高德实时路况）"
+        showNaviScreen = true                 // 跳转到与 MotoNav 一致的导航界面
         tick?.invalidate()
         tick = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.tickFn() }
     }
@@ -369,6 +379,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         finishing = true
         simulating = false
         navigating = false
+        showNaviScreen = false
         tick?.invalidate(); tick = nil
         AMapNaviDriveManager.sharedInstance().stopNavi()
         ble.send("C")
@@ -390,6 +401,14 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         remainSeconds = Int(n.routeRemainTime)
         let remain = Int(n.routeRemainDistance)
         remainText = remain >= 1000 ? String(format: "%.1fkm", Double(remain) / 1000) : "\(remain)m"
+        // 同步给导航页 HUD
+        naviTurnDir = dir
+        naviTurnMeters = Int(n.segmentRemainDistance)
+        naviInstruction = lastInstruction
+        naviRemainMeters = remain
+        naviRemainSeconds = remainSeconds
+        let ef = DateFormatter(); ef.dateFormat = "HH:mm"
+        naviETA = ef.string(from: Date().addingTimeInterval(Double(remainSeconds)))
         pushNV(dist: Int(n.segmentRemainDistance))
     }
 
@@ -398,6 +417,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         // 高德 speed 单位是 m/s，转成 km/h 发圆屏
         speedMps = max(0, Double(l.speed))
         let kmh = Int((speedMps * 3.6).rounded())
+        naviSpeedKmh = kmh
         ble.send("#SP,\(kmh)")
         if let c = l.coordinate {
             let car = CLLocationCoordinate2D(latitude: Double(c.latitude), longitude: Double(c.longitude))
