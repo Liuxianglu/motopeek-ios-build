@@ -167,22 +167,19 @@ final class MapFeeder: ObservableObject {
         worker.async { [weak self] in
             guard let self = self else { return }
             do {
+                // 道路 + 建筑一次成包后再推给圆屏：不再 onBaseReady 先发道路包，
+                // 否则圆屏会先显示纯道路底图，过几秒建筑才"啪"地补上来。
+                // 等 build 返回完整包（本身已含道路与建筑）一次性下发，两边一起出现。
                 let result = try AmapSdkRaster.build(
                     f, cx: cx, cy: cy,
                     includeBuildings: buildings,
                     shouldCancel: { token.isCancelled },
-                    onBaseReady: { [weak self] base in
-                        DispatchQueue.main.async {
-                            guard let self = self, self.requestSerial == serial else { return }
-                            self.acceptChunk(base, style: style)   // 先发道路包，地图尽快出现
-                        }
-                    },
                     style: style,
                     buildingView: view)
                 DispatchQueue.main.async {
                     guard self.requestSerial == serial else { return }
                     self.fetching = false
-                    self.acceptChunk(result.bytes, style: style)   // 再发含建筑的完整包
+                    self.acceptChunk(result.bytes, style: style)   // 道路+建筑完整包，一次推送
                 }
             } catch {
                 DispatchQueue.main.async {

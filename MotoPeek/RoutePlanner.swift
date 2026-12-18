@@ -65,6 +65,16 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         rebuildSearchAPI()
     }
 
+    /// 高德搜索 API 必须在 Key 写进 AMapServices **之后** 才能创建。
+    /// 老逻辑在 init 里先建 API 后写 Key，导致首次安装（还没填 Key）时创建了一个哑实例；
+    /// 用户随后填了 Key，API 却还是那个哑的，点搜索静默失败，重启 App 才恢复 —— 正是"重启一下又有"。
+    /// 这里统一保证：Key 已写、且创建时用的 Key == 当前 Key，否则重建。
+    private func ensureSearchAPI() {
+        let k = amapKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if AMapServices.shared().apiKey != k { AMapServices.shared().apiKey = k }
+        if searchAPI == nil || searchAPIBuiltWithKey != k { rebuildSearchAPI() }
+    }
+
     // MARK: - 界面状态
     @Published var query = ""
     @Published var hits: [SearchHit] = []
@@ -112,6 +122,12 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var mapCenter: CLLocationCoordinate2D?
 
     private var searchAPI: AMapSearchAPI?
+    /// 高德搜索实例是按创建时的 Key 初始化的：首次没填 Key 时创建的实例是"哑"的，
+    /// 后来填了 Key 也不会自己恢复（重启 App 才重建）。记录创建时的 Key，Key 变了就重建。
+    private var searchAPIBuiltWithKey = ""
+    /// 当前在飞的输入提示请求 + 超时兜底，避免"点了没反应"时界面永远停在「搜索中…」
+    private var currentSearchReq: AMapInputTipsSearchRequest?
+    private var searchTimeout: Timer?
     private let searchCb = SearchCallbacks()
     private let naviCb = NaviCallbacks()
     private var routeCoords: [CLLocationCoordinate2D] = []
@@ -158,16 +174,26 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         loc.startUpdatingLocation()
         searchCb.owner = self
         naviCb.owner = self
+        // 顺序关键：先把 Key 写进 SDK，再创建依赖它的搜索实例（见 ensureSearchAPI 注释）。
+        if keyReady { AMapServices.shared().apiKey = amapKey.trimmingCharacters(in: .whitespacesAndNewlines) }
         rebuildSearchAPI()
         attachNavi()
-        if keyReady { AMapServices.shared().apiKey = amapKey.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     private func rebuildSearchAPI() {
+        searchTimeout?.invalidate(); searchTimeout = nil
+        currentSearchReq = nil
         searchAPI?.delegate = nil
-        guard let api = AMapSearchAPI() else { return }
+        let k = amapKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty else { searchAPI = nil; searchAPIBuiltWithKey = ""; return }
+        guard let api = AMapSearchAPI() else {
+            status = "搜索服务创建失败：请检查网络后重启 App"
+            searchAPI = nil; searchAPIBuiltWithKey = ""
+            return
+        }
         if let d = (searchCb as AnyObject) as? AMapSearchDelegate { api.delegate = d }
         searchAPI = api
+        searchAPIBuiltWithKey = k
     }
 
     private func attachNavi() {
@@ -223,14 +249,33 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         guard keyReady else { status = "请先在「设置 → 通用 → 高德 KEY」配置 Key"; return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        // 首次填 Key 后，实例可能是在无 Key 时建的哑实例：发请求前确保 Key/实例一致。
+        ensureSearchAPI()
+        guard let api = searchAPI else {
+            status = "搜索服务不可用，请到「设置 → 高德 Key」重新保存一次"
+            return
+        }
         let req = AMapInputTipsSearchRequest()
         req.keywords = t
         if let g = hereGCJ { req.location = String(format: "%.6f,%.6f", g.lng, g.lat) }
+        currentSearchReq = req
         status = "搜索中…"
-        searchAPI?.aMapInputTipsSearch(req)
+        // 10 秒没有任何回执就提示重试，避免"点了没反应"永远停在搜索中。
+        searchTimeout?.invalidate()
+        searchTimeout = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+            guard let self = self, self.currentSearchReq === req else { return }
+            self.currentSearchReq = nil
+            self.hits = []
+            self.status = "搜索没有响应，请检查网络或到「设置 → 高德 Key」重新保存后重试"
+        }
+        api.aMapInputTipsSearch(req)
     }
 
-    fileprivate func tipsDone(_ resp: AMapInputTipsSearchResponse?) {
+    fileprivate func tipsDone(_ req: AMapInputTipsSearchRequest?, _ resp: AMapInputTipsSearchResponse?) {
+        // 只认当前这一次请求，避免上一个搜索的迟到结果覆盖新结果。
+        guard let req, req === currentSearchReq else { return }
+        searchTimeout?.invalidate(); searchTimeout = nil
+        currentSearchReq = nil
         let tips = resp?.tips ?? []
         hits = tips.compactMap { tip in
             guard let p = tip.location else { return nil }   // 没有坐标的是联想词，跳过
@@ -240,7 +285,10 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         status = hits.isEmpty ? "没找到，换个说法试试" : "找到 \(hits.count) 个结果，点一个规划路线"
     }
 
-    fileprivate func searchFail(_ error: NSError?) {
+    fileprivate func searchFail(_ req: Any?, _ error: NSError?) {
+        if let req = req, let cur = currentSearchReq, req as? NSObject !== cur as? NSObject { return }
+        searchTimeout?.invalidate(); searchTimeout = nil
+        currentSearchReq = nil
         let code = error?.code ?? 0
         let bid = Bundle.main.bundleIdentifier ?? ""
         switch code {
@@ -858,10 +906,10 @@ private final class SearchCallbacks: NSObject {
     }
     @objc(onInputTipsSearchDone:response:)
     func tipsDone(_ req: AMapInputTipsSearchRequest?, _ resp: AMapInputTipsSearchResponse?) {
-        owner?.tipsDone(resp)
+        owner?.tipsDone(req, resp)
     }
     @objc(AMapSearchRequest:didFailWithError:)
-    func fail(_ req: Any?, error: NSError?) { owner?.searchFail(error) }
+    func fail(_ req: Any?, error: NSError?) { owner?.searchFail(req, error) }
 }
 
 // MARK: - 高德导航回调（运行时登记协议）
