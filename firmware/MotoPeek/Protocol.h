@@ -386,7 +386,7 @@ static void handleCommand(const char *line) {
     mapCamN = 0;
     if (n >= 6) {
       mapCamFrame = atoi(f[1]);
-      for (int i = 2; i + 3 < n && mapCamN < MCAM_MAX; i += 4) {
+      for (int i = 2; i + 3 < n && mapCamN < 10; i += 4) {
         int32_t x = atoi(f[i]), y = atoi(f[i + 1]);
         int spd = atoi(f[i + 2]), typ = atoi(f[i + 3]);
         int8_t pref = -1, prefK = 0; float lockH = 0, prefA = 0;

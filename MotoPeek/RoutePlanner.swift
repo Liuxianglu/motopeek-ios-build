@@ -290,6 +290,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let m = AMapNaviDriveManager.sharedInstance()
         attachNavi()
         planGeneration += 1                 // 换目的地后，旧算路回调一律失效
+        naviGeneration += 1                 // 同时作废旧行程的到达/位姿迟到回调
         naviCb.generation = naviGeneration
         finishing = true
         m.stopNavi()
