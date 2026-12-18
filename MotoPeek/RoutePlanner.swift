@@ -244,11 +244,20 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         m.stopNavi()
         finishing = false
         cruising = false
+        // 高德 SDK 的经纬度入参一律是 GCJ-02（火星坐标），CLLocationManager 给的是 WGS-84。
+        // 直接把 WGS-84 当起点喂给高德，车标会偏到几百米外；SDK 实时定位没到时，
+        // 车标就一直停在这个错误起点上，看起来像"定位到别的地方"。
+        var startGCJ = hereGCJ
+        if startGCJ == nil, let fresh = loc.location,
+           fresh.timestamp.timeIntervalSinceNow > -120, fresh.horizontalAccuracy >= 0 {
+            startGCJ = RoutePlanner.wgsToGcj(fresh.coordinate.latitude, fresh.coordinate.longitude)
+        }
         let ok: Bool
-        if let c = here, let start = AMapNaviPoint.location(withLatitude: CGFloat(c.coordinate.latitude),
-                                                              longitude: CGFloat(c.coordinate.longitude)) {
+        if let g = startGCJ,
+           let start = AMapNaviPoint.location(withLatitude: CGFloat(g.lat), longitude: CGFloat(g.lng)) {
             ok = m.calculateDriveRoute(withStart: [start], end: [end], wayPoints: wps, drivingStrategy: strategy)
         } else {
+            // 没有可靠定位时交给高德用自身缓存定位（SDK 内部已按 GCJ-02 处理）
             ok = m.calculateDriveRoute(withEnd: [end], wayPoints: wps, drivingStrategy: strategy)
         }
         routeOptions = []
