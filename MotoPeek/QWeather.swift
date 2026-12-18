@@ -205,13 +205,6 @@ final class QWeather: ObservableObject {
         }
         let hour = Calendar.current.component(.hour, from: Date())
         let night = hour < 6 || hour >= 19
-        let humidity = number(now["humidity"])
-        let rh = humidity != nil && (0...1).contains(humidity!) ? Int((humidity! * 100).rounded()) : 0
-        let wind = dict(now["wind"])
-        let direction = integer(dict(wind["direction"])["degree"])
-        let windName = direction >= 0 && direction < 360
-            ? ["北", "东北", "东", "东南", "南", "西南", "西", "西北"][((direction + 22) / 45) % 8] + "风" : "风"
-        let windText = "\(windName) \(integer(wind["scale"], fallback: 0))级 · 湿度 \(rh)%"
         let hours = QWeatherForecast.parse(r[1], icon: { Self.icon($0, night: $1) })
 
         let f = DateFormatter(); f.dateFormat = "HH:mm"
