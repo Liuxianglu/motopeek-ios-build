@@ -114,6 +114,10 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var finishing = false
     /// 每次 startNavi 递增，用于丢弃上一程迟到的结束回调（stopNavi 可能异步触发）
     private var naviGeneration = 0
+    /// 本程启动时刻：SDK 接受启动但首帧 updateNaviInfo 一直不来时的看门狗基准
+    private var naviStartAt = Date()
+    /// 本程路线去重 key：startNavi 首次发与 onNaviLocation 兜底补发共用，避免重复打大包
+    private var activeRouteKey = ""
     private var lastDir = "S"
     private var lastInstruction = ""
     private var remainSeconds = 0
@@ -308,7 +312,10 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         }
         // NavBase 的路线来自 'M' type=2 bulk（米制差分折线），圆屏按同一米制坐标系贴路网画洋红线。
         // 用路线 id + 点数做 key，重选/重算路时自动重发。
-        _ = MapFeeder.shared.onRoute(key: "\(routeOptions[i].id)-\(routeCoords.count)", coords: routeCoords)
+        // 注意：这里不发 #p 位姿——否则圆屏会在用户还没点导航时就提前跳进导航页。
+        // onRoute 内部会用路线首点自举 frame，路线包本身可以正常打包。
+        activeRouteKey = "\(routeOptions[i].id)-\(routeCoords.count)"
+        _ = MapFeeder.shared.onRoute(key: activeRouteKey, coords: routeCoords)
     }
 
     // MARK: - 模拟导航（SDK 引擎沿真实路线跑完整程）
@@ -343,8 +350,17 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         ble.send("S,999")
         simulating = emulate
         navigating = true
+        showArrived = false                 // 清掉上一程残留的到达卡片，避免新程一进来就是"已到达"
+        naviStartAt = Date()                // 看门狗起点
+        // 室内无系统 GPS 时 frame/pose 还没建立，onRoute()/start() 会被 guard 丢弃。
+        // 用算路结果里已知的 GCJ-02 起点先预热，路线/底图/位姿首包就能立刻发出，
+        // 不必等 SDK 回调（模拟器首帧 coordinate 常为空）。
+        if let first = routeCoords.first {
+            MapFeeder.shared.primeFrame(lat: first.latitude, lng: first.longitude)
+        }
         // 真实光栅底图 + 真实路线折线：不依赖 SDK 首个回调
-        _ = MapFeeder.shared.onRoute(key: "\(opt.id)-\(routeCoords.count)", coords: routeCoords)
+        activeRouteKey = "\(opt.id)-\(routeCoords.count)"
+        _ = MapFeeder.shared.onRoute(key: activeRouteKey, coords: routeCoords)
         MapFeeder.shared.start()
         let ef0 = DateFormatter(); ef0.dateFormat = "HH:mm"
         let hhmm = ef0.string(from: Date().addingTimeInterval(Double(opt.seconds)))
@@ -387,6 +403,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     /// 两次 SDK 回调之间按车速推算剩余距离，圆屏数字更顺
     private func tickFn() {
+        // 看门狗：SDK 接受了启动但首帧一直不来（室内无定位等），12 秒后自动退回，
+        // 避免导航页停在"等待高德导航数据"永久卡住。
+        if navigating, !finishing, !naviInfoReceived,
+           Date().timeIntervalSince(naviStartAt) > 12 {
+            finish("导航数据超时，请检查定位或改用模拟导航")
+            return
+        }
         guard navigating, !finishing, !simulationPaused, speedMps > 0.5, baseDist > 0 else { return }
         let el = Date().timeIntervalSince(baseAt)
         if el < 1.2 {
@@ -420,7 +443,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     /// SDK 到达/模拟结束回调入口：generation 必须等于当前这一程，
     /// 否则是上一程 stopNavi 的迟到回调，绝不能结算成「已到达目的地」。
     fileprivate func finishFromCallback(_ msg: String, gen: Int) {
-        guard navigating, gen == naviGeneration else { return }
+        // 必须是真跑过（首帧已到）的这一程才算到达；stopNavi 的迟到伪回调一律丢弃，
+        // 否则刚进导航页就会误判"已到达"，导航页卡住不退。
+        guard navigating, gen == naviGeneration, naviInfoReceived else { return }
         finish(msg)
     }
 
@@ -446,6 +471,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                 guard let self = self, self.naviGeneration == gen, !self.navigating else { return }
                 self.ble.send("C")
+                self.showArrived = false
+                self.showNaviScreen = false   // 到达卡片展示后自动收起，不留导航页空壳
             }
         } else {
             ble.send("C")
@@ -541,6 +568,12 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             myCoord = car
             MapFeeder.shared.onLocation(lat: car.latitude, lng: car.longitude,
                                         bearing: Double(l.heading), kmh: kmh)
+        }
+        // 兜底补发路线：位姿回调比 onNaviInfo 更稳定（模拟器首帧也可能只来 location）。
+        // 起点预热后 frame 已存在，这里一定能打包出 type=2；onRoute 内部按 key 去重，
+        // 已发过的路线不会重复占用 BLE。
+        if !routeCoords.isEmpty {
+            _ = MapFeeder.shared.onRoute(key: activeRouteKey, coords: routeCoords)
         }
     }
 

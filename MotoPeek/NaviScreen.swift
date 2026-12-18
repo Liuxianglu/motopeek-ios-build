@@ -402,7 +402,7 @@ struct PeekNaviScreen: View {
                                onOverview: drive.toggleOverview,
                                onMute: { router.voiceMuted.toggle() },
                                onNight: { settings.night = nightMap ? 1 : 2 },
-                               onSettings: { router.showNaviScreen = false },
+                               onSettings: exitNavi,   // 走完整退出，不能只关页面留 SDK 在后台导航
                                onEnd: exitNavi,
                                onPause: { router.toggleSimulationPause() },
                                onCycleSpeed: { router.cycleSimulationSpeed() },

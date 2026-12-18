@@ -117,6 +117,16 @@ final class MapFeeder: ObservableObject {
         return f
     }
 
+    /// 用已知的 GCJ-02 坐标（算路结果的起点）立即建立 frame/pose，不依赖系统 GPS。
+    /// 导航启动时预热，避免 onRoute()/start() 因 frame 为 nil 静默丢包。
+    func primeFrame(lat: Double, lng: Double, bearing: Double = 0, kmh: Int = 0) {
+        let f = ensureFrame(lat: lat, lng: lng)
+        let x = f.x(lng), y = f.y(lat)
+        pose = (x, y, bearing, kmh)
+        ble.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(bearing.rounded())),\(kmh)")
+        router.mapCenter = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+    }
+
     // MARK: - 底图准备
 
     private func checkCoverage(_ f: MapGeo.Frame, bearing: Double, kmh: Int) {
@@ -258,9 +268,11 @@ final class MapFeeder: ObservableObject {
 
     /// 高德 GCJ-02 折线；路线变了（新规划 / 偏航重算）就重新打包。
     func onRoute(key: String, coords: [CLLocationCoordinate2D]) -> Bool {
-        guard let f = frame else { return false }
-        if key == routeKey { return true }
         guard coords.count >= 2 else { return false }
+        // 自举：室内无 GPS、frame 还没建立时，用路线首点建 frame，
+        // 否则整条路线会被静默丢弃（这是"圆屏无路径"的根因）。
+        let f = frame ?? ensureFrame(lat: coords[0].latitude, lng: coords[0].longitude)
+        if key == routeKey { return true }
         var pts = [Double](repeating: 0, count: coords.count * 2)
         for (i, c) in coords.enumerated() {
             pts[2 * i] = f.x(c.longitude)

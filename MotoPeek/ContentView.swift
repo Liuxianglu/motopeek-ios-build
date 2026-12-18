@@ -37,6 +37,12 @@ struct ContentView: View {
         .onAppear {
             sync.start()
             settings.pushAll()          // 连接后用当前设置补齐固件
+            // 一致性守卫：导航页显示着但已不在导航（单例残留/异常退出），强制回主页，
+            // 避免"没点导航却停在全屏导航页"。
+            if router.showNaviScreen && !router.navigating {
+                router.showNaviScreen = false
+                router.showArrived = false
+            }
         }
         .onChange(of: ble.connected) { connected in
             if connected { settings.pushAll() }

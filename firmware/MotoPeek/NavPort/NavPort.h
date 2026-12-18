@@ -66,6 +66,7 @@ void navMapReset() {
   tripOn = false; tripRemainM = tripEta = tripLights = 0; lightDist = -1;
   progReset(); ringActive = false; ringShown = 0; ringDir = "";
   trafN = 0; rerouteAt = 0; fasterAt = 0; fasterMin = 0; gpsWeak = false;   // 清掉路况/提示条，避免残留到下一段行程
+  posFrame = -1; routeFrame = -1; ghostFrame = -1;                          // 清帧号，避免跨行程残留导致路线被跳过
   cancelPendingRaster();
   rasterBackValid = false;
   mapValid = false; rasterValid = false;
@@ -83,6 +84,12 @@ void navMapSetPose(int frame, int xdm, int ydm, int hdg, int kmh) {
     hdgRate = dh / fmaxf(0.05f, (now - posAt) / 1000.0f);
   } else hdgRate = 0;
   posFrame = frame;
+  // 位姿帧为权威：若已有路线/原路线但帧号与最新位姿不一致（包乱序或跨程残留），
+  // 直接纠正，否则 MapFrame.h / NavigationMarkers.h 的 frame 校验会跳过整条路线。
+  if (routeN > 1 && routeFrame != frame) routeFrame = frame;
+  if (ghostN > 1 && ghostFrame != frame) ghostFrame = frame;
+  if (mapValid && mapFrame != frame) mapValid = false;
+  if (rasterValid && rasterFrame != frame) rasterValid = false;
   posX = xdm / 10.0f;
   posY = ydm / 10.0f;
   posHdg = hdg;
