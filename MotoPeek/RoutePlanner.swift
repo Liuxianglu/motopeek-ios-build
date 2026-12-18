@@ -167,10 +167,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let bearing = c.course < 0 ? 0 : c.course
         // NavBase 位姿：#p,frameId,x分米,y分米,hdg,kmh。frameId 必须与光栅/路线包头一致，
         // 所以由 MapFeeder（持有 MapGeo.Frame）统一发，绝不在这里另拼一套经纬度协议。
-        if let g = hereGCJ {
+        // 关键：#p 会让固件把主页切成导航地图。待机（没点导航/巡航）时绝不发 #p，
+        // 否则系统定位一更新，小圆屏就从马里奥主页自动跳到导航页。仅在导航/巡航中上报位姿。
+        if navigating || cruising, let g = hereGCJ {
             MapFeeder.shared.onLocation(lat: g.lat, lng: g.lng, bearing: bearing, kmh: kmh)
         }
-        // 巡航（无 SDK 导航数据流）时车速由系统定位补发，圆屏 HUD 才不空
+        // 巡航（无 SDK 导航数据流）时车速由系统定位补发，圆屏 HUD 才不空。
+        // #v 只更新车速数字，不触发固件导航页切换，待机发也无妨。
         if cruising || !navigating { ble.send("#v,\(kmh)") }
     }
 

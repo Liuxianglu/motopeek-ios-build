@@ -255,9 +255,12 @@ static void handleCommand(const char *line) {
   if (!strcmp(f[0], "#SP") && n >= 2) { nav.speed = atoi(f[1]); nav.dirty = true; return; }
   // NAV 米制位姿：#p,frameId,x*10,y*10,hdg,kmh（frameId 与光栅/路线包头一致）
   if (!strcmp(f[0], "#p") && n >= 6) {
+    // #p 只更新车标位姿，绝不激活导航页。页面激活由 S 方向串 / #z 巡航 / #e / #NV 负责。
+    // 手机 App 待机时系统定位仍会持续下发 #p，若在此置 nav.active=true，
+    // 会把马里奥主页（nav.active=false）误切成导航地图——即"没点导航却自动跳导航页"。
     navMapSetPose(atoi(f[1]), atoi(f[2]), atoi(f[3]), constrain(atoi(f[4]), 0, 359), constrain(atoi(f[5]), -1, 300));
     nav.speed = atoi(f[5]);
-    nav.active = true; nav.dirty = true; app.dirty = true;
+    if (nav.active) { nav.dirty = true; app.dirty = true; }
     return;
   }
   // 老版经纬度位姿兼容（#p,lat*1e7,lng*1e7,hdg,kmh）
