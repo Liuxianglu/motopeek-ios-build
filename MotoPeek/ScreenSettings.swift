@@ -55,7 +55,17 @@ final class ScreenSettings: ObservableObject {
 
     private init() {
         lead = Self.loadInt("mp.lead", 300)
-        style = Self.loadInt("mp.style", 0)
+        // 默认「原版」(style=1 → navTheme=0)：高德原生建筑层开启(isShowsBuildings=true)，
+        // 圆屏会显示带明暗的立体楼块，接近官方导航观感。其它主题走 2D 色块提取。
+        // 一次性迁移：老版本默认 style=0（罪恶都市2D色块），只迁这一次；之后完全尊重用户选择。
+        let migrated = ud.bool(forKey: "mp.style.migrated3d")
+        var saved = Self.loadInt("mp.style", 1)
+        if !migrated && saved == 0 {
+            saved = 1
+            ud.set(1, forKey: "mp.style")
+        }
+        ud.set(true, forKey: "mp.style.migrated3d")
+        style = saved
         turnHint = Self.loadBool("mp.turn", true)
         hud = Self.loadBool("mp.hud", false)
         viewZoom = Self.loadBool("mp.view", false)
@@ -89,8 +99,8 @@ final class ScreenSettings: ObservableObject {
     // MARK: - 文案（界面展示用）
     static let styleNames = ["罪恶都市", "原版", "极简黑白", "龙珠雷达"]
     static let styleDesc = [
-        "霓虹配色、彩色路面与建筑（默认）",
-        "高德原色底图，浅色白天风格",
+        "霓虹配色、彩色路面与建筑",
+        "高德原色底图，原生立体建筑（默认）",
         "仅保留道路网与路线，黑白配色",
         "绿色雷达 + 扫描线 + 距离圈"
     ]

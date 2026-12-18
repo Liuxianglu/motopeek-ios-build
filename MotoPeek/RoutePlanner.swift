@@ -106,6 +106,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var naviInstruction = ""
     @Published var naviRemainMeters = -1
     @Published var naviRemainSeconds = -1
+    /// 剩余路程红绿灯个数（高德 routeRemainTrafficLightCount）→ 圆屏底部行程条 🚦N
+    @Published var naviRemainLights = 0
     @Published var naviETA = "--:--"
     @Published var naviSpeedKmh = 0
     /// SDK 首帧 updateNaviInfo 是否已到（用于区分「定位没数据」与「回调链路故障」）
@@ -476,7 +478,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let ef0 = DateFormatter(); ef0.dateFormat = "HH:mm"
         let hhmm = ef0.string(from: Date().addingTimeInterval(Double(opt.seconds)))
             .split(separator: ":").map { Int($0) ?? 0 }
-        ble.send("#e,\(opt.meters),\(hhmm[0] * 100 + hhmm[1]),0")
+        naviRemainLights = max(0, opt.lights)
+        ble.send("#e,\(opt.meters),\(hhmm[0] * 100 + hhmm[1]),\(naviRemainLights)")
         ble.send("#v,0")
         let ok: Bool
         if emulate {
@@ -709,6 +712,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         naviInstruction = lastInstruction
         naviRemainMeters = remain
         naviRemainSeconds = remainSeconds
+        naviRemainLights = max(0, Int(n.routeRemainTrafficLightCount))
         let ef = DateFormatter(); ef.dateFormat = "HH:mm"
         naviETA = ef.string(from: Date().addingTimeInterval(Double(remainSeconds)))
         // 路线变化（偏航重算 / 换方案）时重发 type=2 折线
@@ -764,7 +768,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                                         value: max(0, naviRemainSeconds), to: Date()) ?? Date()
         let hh = Calendar.current.component(.hour, from: eta)
         let mm = Calendar.current.component(.minute, from: eta)
-        let trip = "#e,\(roundedRm),\(hh * 100 + mm),0"
+        let trip = "#e,\(roundedRm),\(hh * 100 + mm),\(max(0, naviRemainLights))"
         if trip != lastTrip { lastTrip = trip; ble.send(trip) }
 
         // 'B' 文字位图：大箭头页的 slot 0 路名 / slot 1 底部信息（地图页 HUD 用 #e，不受影响）
@@ -774,7 +778,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             TextImage.send(slot: 0, road, maxW: 290, size: 26, minSize: 18)
         }
         let km = rm >= 1000 ? String(format: "%.1fkm", Double(rm) / 1000) : "\(rm)m"
-        let bottom = String(format: "%@ · %02d:%02d到达", km, hh, mm)
+        var bottom = String(format: "%@ · %02d:%02d到达", km, hh, mm)
+        if naviRemainLights > 0 { bottom += " · \(naviRemainLights)个红绿灯" }
         if bottom != lastBottomText {
             lastBottomText = bottom
             TextImage.send(slot: 1, bottom, maxW: 240, size: 19, minSize: 15)
