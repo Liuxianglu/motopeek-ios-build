@@ -133,6 +133,12 @@ void loop() {
   amsLoop();        // AMS GATT 客户端调度 + A6 帧回传
   navMapPoll();     // NAV 光栅分片解码 + 转向环动画 + K 回执
 
+  // 与 MotoNav 一致：导航中 10 秒收不到手机数据就标记「数据中断」，
+  // 不再让旧车标/转向环继续假装实时；恢复收数时由 feedProtocol 自动清掉。
+  if (inNav && bleConnected && !staleShown && millis() - lastRxMs > STALE_MS) {
+    staleShown = true; navDirty = true;
+  }
+
   // 认证超时：连上 60 秒还没通过配对码验证就断开，让自己的手机能连
   if (bleConnected && !bleAuthed && bleConnHandle != 0xFFFF && millis() - bleConnAt > AUTH_TIMEOUT_MS) {
 #if defined(CONFIG_NIMBLE_ENABLED)

@@ -57,8 +57,8 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 导航页（巡航 / 路线规划 / 目的地 / 速度 / 开始导航）
-    private var navTab: some View {
+    // MARK: - 旧导航页保留作数据兜底参考（界面已按 MotoNav 官方流程重做）
+    private var navTabLegacy: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 // 顶部标识
@@ -204,6 +204,164 @@ struct ContentView: View {
                         Text("最近去过").font(.headline)
                         ForEach(router.recent, id: \.self) { name in
                             Button { router.query = name; router.search(name) } label: {
+                                HStack {
+                                    Image(systemName: "clock.arrow.circlepath").foregroundColor(.secondary)
+                                    Text(name); Spacer()
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }.card()
+                }
+
+                Text(router.status).font(.footnote).foregroundColor(.secondary)
+            }
+            .padding()
+        }
+    }
+
+    // MARK: - 导航页（按 MotoNav 官方流程：搜索 → 选路 → 导航中回到导航）
+    private var navTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("去哪儿").font(.largeTitle.bold())
+                    Spacer()
+                    Text(ble.connected ? "圆屏已连接" : "正在连接圆屏…")
+                        .font(.caption).foregroundColor(ble.connected ? .green : .orange)
+                }
+
+                // 搜索 / 最近目的地（官方同一入口）
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        TextField("搜索地点、地址", text: $router.query)
+                            .submitLabel(.search)
+                            .onSubmit { router.search(router.query) }
+                            .textFieldStyle(.roundedBorder)
+                        Button("搜索") { router.search(router.query) }.buttonStyle(.borderedProminent)
+                    }
+                    if !router.hits.isEmpty {
+                        ForEach(router.hits.prefix(8)) { h in
+                            HStack {
+                                Button {
+                                    router.plan(h)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(h.name).font(.subheadline)
+                                        Text(h.address).font(.caption).foregroundColor(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Button { router.addWaypoint(h) } label: {
+                                    Image(systemName: "plus.circle")
+                                }.buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                    if !router.destinationName.isEmpty {
+                        Divider()
+                        HStack {
+                            Label(router.destinationName, systemImage: "mappin.circle.fill").foregroundColor(.cyan)
+                            Spacer()
+                            Button("换目的地") { router.query = ""; router.hits = [] }.font(.caption)
+                        }
+                        if !router.waypoints.isEmpty {
+                            Button("清空途经点（\(router.waypoints.count)）") { router.clearWaypoints() }.font(.caption)
+                        }
+                    }
+                }
+                .card()
+
+                // 路线与分享：车型、途经点、模拟速度（官方路线规划入口等价流程）
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("路线规划").font(.headline)
+                    Picker("出行方式", selection: $router.motorcycle) {
+                        Text("摩托车").tag(true)
+                        Text("自行车 / 驾车").tag(false)
+                    }.pickerStyle(.segmented)
+                    Text("模拟速度").font(.caption).foregroundColor(.secondary)
+                    Picker("模拟速度", selection: $router.simSpeed) {
+                        Text("60 km/h").tag(60); Text("100 km/h").tag(100); Text("120 km/h").tag(120)
+                    }.pickerStyle(.segmented)
+                    Toggle("不走高速", isOn: $router.avoidHighway)
+                }
+                .card()
+
+                // 巡航模式（官方同款卡片）
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("巡航模式").font(.headline)
+                        Spacer()
+                        if router.cruising { Text("进行中").font(.caption).foregroundColor(.cyan) }
+                    }
+                    Text("不设目的地，也能查看地图与实时路况").font(.caption).foregroundColor(.secondary)
+                    Button {
+                        if router.cruising { router.stopCruise() } else { router.startCruise() }
+                    } label: {
+                        Text(router.cruising ? "结束巡航" : "开始巡航").frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent)
+                }
+                .card()
+
+                // 导航进行中：官方「回到导航」入口（HUD 收起后导航仍在跑）
+                if router.navigating || router.simulating {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("导航继续运行中", systemImage: "location.north.line").bold().foregroundColor(.cyan)
+                        HStack {
+                            Text(router.remainText.isEmpty ? "沿路线前进" : router.remainText)
+                                .font(.caption).foregroundColor(.secondary)
+                            Spacer()
+                            Button("回到导航") { router.showNaviScreen = true }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        Button("结束导航") { router.end() }.foregroundColor(.red).font(.caption)
+                    }
+                    .card()
+                }
+
+                // 路线方案 + 开始导航
+                if !router.routeOptions.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("选择路线方案").font(.headline)
+                        Text(router.status).font(.caption).foregroundColor(.secondary)
+                        ForEach(router.routeOptions.indices, id: \.self) { i in
+                            let opt = router.routeOptions[i]
+                            Button { router.selectRoute(i) } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: router.selectedRouteIndex == i ? "checkmark.circle.fill" : "circle")
+                                        .foregroundColor(router.selectedRouteIndex == i ? .cyan : .secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(opt.label).font(.subheadline.weight(.semibold))
+                                        Text(opt.detailText).font(.caption).foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                        HStack(spacing: 12) {
+                            Button { router.startSimulation() } label: {
+                                Text("模拟导航").frame(maxWidth: .infinity)
+                            }.buttonStyle(.borderedProminent)
+                            Button { router.startRealNavigation() } label: {
+                                Text("开始导航").frame(maxWidth: .infinity)
+                            }.buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .card()
+                }
+
+                // 路线预览（官方地图优先的统一界面）
+                if router.keyReady {
+                    AmapMapView(router: router)
+                        .frame(height: 280).cornerRadius(12)
+                }
+
+                if !router.recent.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("最近去过").font(.headline)
+                        ForEach(router.recent.prefix(8), id: \.self) { name in
+                            Button {
+                                router.query = name; router.search(name)
+                            } label: {
                                 HStack {
                                     Image(systemName: "clock.arrow.circlepath").foregroundColor(.secondary)
                                     Text(name); Spacer()

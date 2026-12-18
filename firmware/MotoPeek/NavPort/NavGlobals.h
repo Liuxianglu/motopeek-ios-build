@@ -78,6 +78,7 @@ TripProgress tripProgress;
 #define progReset() do { progDone = 0; progLastRm = -1; progLastAt = 0; tripProgress.reset(); } while (0)
 int lightDist = -1;
 bool onWaitScreen = false;
+unsigned long lastRxMs = 0;   // 最近一次收到手机消息（导航数据中断判定）
 bool staleShown = false;
 bool wxDirty = false;
 bool musicDirty = false;

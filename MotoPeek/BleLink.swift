@@ -33,6 +33,9 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var bulkWindowAt = Date.distantPast
     private var bulkWrites = 0
     private var pumpScheduled = false
+    /// 同 MotoNav BleBulkWriteQueue：换批时只作废同类型旧 id 的分片，
+    /// 不再把整条待发队列清空（否则在途旧包与半截新包会混到固件解码器里）。
+    private var lastBulkId: [Int: Int] = [:]
 
     override init() {
         super.init()
@@ -97,6 +100,7 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         routePending.removeAll()
         mapPending.removeAll()
         coverPending.removeAll()
+        lastBulkId.removeAll()
         clockTimer?.invalidate()
         // 重连同样先查系统已连接设备，避免 HID 已连接导致扫描不到
         let connected = c.retrieveConnectedPeripherals(withServices: [serviceUUID])
@@ -333,7 +337,17 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             pkt.append(data.subdata(in: off..<(off + len)))
             packets.append(pkt)
         }
-        if type == 2 { routePending = packets } else { mapPending = packets }
+        // 只丢弃同类型上一批的残留分片；不同类型（路线/底图）互不影响。
+        if let old = lastBulkId[type] {
+            let oldByte = UInt8(old & 0xFF)
+            if type == 2 {
+                routePending.removeAll { $0.count > 2 && $0[2] == oldByte }
+            } else {
+                mapPending.removeAll { $0.count > 2 && $0[2] == oldByte }
+            }
+        }
+        lastBulkId[type] = id
+        if type == 2 { routePending.append(contentsOf: packets) } else { mapPending.append(contentsOf: packets) }
         note("bulk type=\(type) #\(id) 已排队 \(parts) 包 / \(total / 1024) KB")
         pump()
     }

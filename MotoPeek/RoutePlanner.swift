@@ -34,8 +34,16 @@ struct RouteOption: Identifiable {
     let label: String
     let seconds: Int
     let meters: Int
+    let lights: Int             // 红绿灯数（官方方案卡片同款字段）
+    let toll: Int               // 收费（分）
     var minutes: Int { max(1, (seconds + 30) / 60) }
     var distanceText: String { meters < 1000 ? "\(meters) 米" : String(format: "%.1f 公里", Double(meters) / 1000) }
+    var detailText: String {
+        var parts = ["约 \(minutes) 分钟", distanceText]
+        if lights > 0 { parts.append("\(lights) 个红绿灯") }
+        if toll > 0 { parts.append("收费 ¥\(toll / 100)") }
+        return parts.joined(separator: " · ")
+    }
 }
 
 final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -114,7 +122,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var finishing = false
     /// 每次 startNavi 递增，用于丢弃上一程迟到的结束回调（stopNavi 可能异步触发）
     private var naviGeneration = 0
-    /// 本程启动时刻：SDK 接受启动但首帧 updateNaviInfo 一直不来时的看门狗基准
+    /// 每次 plan() 递增：算路回调只认当前代次（同 MotoNav ArrivalPolicy 的会话隔离）
+    private(set) var planGeneration = 0
+    /// dataRepresentative 是否已注册，避免每次 plan/start 重复 add
+    private var callbacksAttached = false
+    /// 任一导航数据流（naviInfo 或 naviLocation）到过即置位，避免只有 location 时被看门狗误杀
+    private var naviDataReceived = false
+    /// 本程启动时刻：SDK 接受启动但首帧导航数据一直不来时的看门狗基准
     private var naviStartAt = Date()
     /// 本程路线去重 key：startNavi 首次发与 onNaviLocation 兜底补发共用，避免重复打大包
     private var activeRouteKey = ""
@@ -128,6 +142,11 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var lastBottomText = ""
     private var lastRouteKey = ""
     private var lastGpsWeak = false
+    private var lastCamMsg = ""
+    private var lastSpeedCamMsg = ""
+    private var lastLaneMsg = ""
+    /// 新旧两种「算路成功」回调可能各来一次，0.5 秒内只处理第一次（同 MotoNav）
+    private var lastRouteDoneAt = Date.distantPast
 
     override init() {
         amapKey = UserDefaults.standard.string(forKey: "motopeek.amapkey") ?? ""
@@ -154,10 +173,27 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private func attachNavi() {
         let m = AMapNaviDriveManager.sharedInstance()
         m.delegate = nil
+        // 同 MotoNav installCallbacks：先解绑旧的数据代表，再装当前会话的回调，
+        // 否则 plan()/startNavi() 多次 add 会让 updateNaviInfo/Location 被重复处理。
+        if callbacksAttached, let rep = naviCb.asDataRepresentative {
+            m.removeDataRepresentative(rep)
+        }
+        callbacksAttached = false
         if let d = (naviCb as AnyObject) as? AMapNaviDriveManagerDelegate { m.delegate = d }
         // 导航过程数据（诱导/位姿/路况/电子眼/车道/路口图）走 DataRepresentable，
         // 必须单独注册，否则这些回调一个都不会到 —— 手机 HUD 不更新、圆屏车标不动。
-        if let rep = naviCb.asDataRepresentative { m.addDataRepresentative(rep) }
+        if let rep = naviCb.asDataRepresentative {
+            m.addDataRepresentative(rep)
+            callbacksAttached = true
+        }
+    }
+
+    /// 会话代次门禁：导航回调只接受当前这一程；算路回调只接受当前这一次规划。
+    /// 上一程 stopNavi 的迟到回调、换目的地后的旧算路结果全部在这里被丢弃。
+    func accepts(_ gen: Int, plan: Int, guidance: Bool) -> Bool {
+        if gen == naviGeneration, navigating, !finishing { return true }
+        if !guidance, plan == planGeneration, !navigating { return true }
+        return false
     }
 
     // MARK: - 定位
@@ -172,7 +208,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         // 所以由 MapFeeder（持有 MapGeo.Frame）统一发，绝不在这里另拼一套经纬度协议。
         // 关键：#p 会让固件把主页切成导航地图。待机（没点导航/巡航）时绝不发 #p，
         // 否则系统定位一更新，小圆屏就从马里奥主页自动跳到导航页。仅在导航/巡航中上报位姿。
-        if navigating || cruising, let g = hereGCJ {
+        // 导航中位姿只认高德 SDK 的 updateNaviLocation（吸附到路线、GCJ-02）。
+        // 同 MotoNav：手机系统定位只在巡航时用；两套坐标同时发 #p 会让圆屏车标抖动/偏移。
+        if cruising, let g = hereGCJ {
             MapFeeder.shared.onLocation(lat: g.lat, lng: g.lng, bearing: bearing, kmh: kmh)
         }
         // 巡航（无 SDK 导航数据流）时车速由系统定位补发，圆屏 HUD 才不空。
@@ -251,9 +289,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let strategy = ConvertDrivingPreferenceToDrivingStrategy(true, true, noHighway, false, false)
         let m = AMapNaviDriveManager.sharedInstance()
         attachNavi()
+        planGeneration += 1                 // 换目的地后，旧算路回调一律失效
+        naviCb.generation = naviGeneration
+        finishing = true
         m.stopNavi()
         finishing = false
         cruising = false
+        naviDataReceived = false
         // 高德 SDK 的经纬度入参一律是 GCJ-02（火星坐标），CLLocationManager 给的是 WGS-84。
         // 直接把 WGS-84 当起点喂给高德，车标会偏到几百米外；SDK 实时定位没到时，
         // 车标就一直停在这个错误起点上，看起来像"定位到别的地方"。
@@ -278,7 +320,16 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     /// 算路成功回调 → 提取最多 3 条方案
     fileprivate func routeDone() {
+        if Date().timeIntervalSince(lastRouteDoneAt) < 0.5 { return }
+        lastRouteDoneAt = Date()
         let m = AMapNaviDriveManager.sharedInstance()
+        // 同 MotoNav routeDone：导航中的偏航/拥堵重算只收起提示条，
+        // 绝不在这里重置方案列表或重新 selectNaviRoute，否则会把正在跑的路线改掉。
+        if navigating || finishing {
+            status = "路线已重新规划"
+            sendRerouteEnd()
+            return
+        }
         guard let routes = m.naviRoutes, !routes.isEmpty else { status = "规划失败：没有路线"; return }
         let ids = (m.naviRouteIDs ?? []).map { $0.intValue }
             .filter { routes[NSNumber(value: $0)] != nil }
@@ -287,7 +338,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             guard let r = routes[NSNumber(value: id)] else { continue }
             let label = r.routeLabels?.first(where: { !$0.content.isEmpty })?.content ?? (i == 0 ? "推荐" : "方案\(i + 1)")
             opts.append(RouteOption(id: id, index: i + 1, label: label,
-                                    seconds: Int(r.routeTime), meters: Int(r.routeLength)))
+                                    seconds: Int(r.routeTime), meters: Int(r.routeLength),
+                                    lights: Int(r.routeTrafficLightCount), toll: Int(r.routeTollCost)))
         }
         guard !opts.isEmpty else { status = "规划失败，请重试"; return }
         routeOptions = opts
@@ -298,7 +350,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     }
 
     fileprivate func routeFail(_ error: NSError?) {
-        status = "路线规划失败：\(error?.localizedDescription ?? "未知原因")(\(error?.code ?? 0))"
+        let why = "\(error?.localizedDescription ?? "未知原因")(\(error?.code ?? 0))"
+        if navigating || finishing {
+            status = "重新规划失败：\(why)"
+            sendRerouteEnd()               // 不能让圆屏一直停在「重新规划中」
+            return
+        }
+        status = "路线规划失败：\(why)"
     }
 
     /// 选中方案：高德引擎选路 + 保存完整折线给内嵌地图和圆屏
@@ -352,8 +410,6 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         finishing = false
         ble.send("C")                       // NavBase：清掉上一程并回到待机
         let opt = routeOptions[selectedRouteIndex]
-        // 方向串立刻建立 inNav=true，圆屏进导航页；"S,999" 表示直行、离路口很远（不触发橙环）
-        ble.send("S,999")
         simulating = emulate
         navigating = true
         showArrived = false                 // 清掉上一程残留的到达卡片，避免新程一进来就是"已到达"
@@ -382,11 +438,14 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         }
         if !ok {
             simulating = false; navigating = false
+            showNaviScreen = false
             status = "导航没能开始，请确认已选路线、定位与 Key"
             ble.send("C")
             MapFeeder.shared.stop()
             return
         }
+        // SDK 确认启动后才用方向串把圆屏切进导航页；"S,999" = 直行、离路口很远，不触发橙环。
+        ble.send("S,999")
         status = emulate ? "模拟导航中 · \(simSpeed) km/h（跑完整路线）" : "导航中（高德实时路况）"
         // 算路结果本身是真实数据：先填 HUD 的剩余里程/耗时/ETA，
         // 避免 SDK 首帧 updateNaviInfo 未到（室内无 GPS 定位）时顶卡全是「—」。
@@ -394,6 +453,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         // 清掉上一程 HUD 残留，避免第二程开头显示旧路名/旧转向/旧车速
         naviTurnDir = "S"; naviTurnMeters = -1; naviInstruction = ""; naviSpeedKmh = 0
         naviInfoReceived = false
+        naviDataReceived = false
         naviRemainMeters = opt.meters
         naviRemainSeconds = opt.seconds
         let ef = DateFormatter(); ef.dateFormat = "HH:mm"
@@ -413,7 +473,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         // 放宽到 30 秒：模拟导航/室内无 GPS 时首帧诱导回调可能较慢，
         // 太短会误杀正常导航（表现为"点模拟导航十几秒就闪退回选择页"）。
         // 修复 DataRepresentative 注册后 onNaviInfo 会正常到达，此看门狗仅作极端兜底。
-        if navigating, !finishing, !naviInfoReceived,
+        if navigating, !finishing, !naviDataReceived,
            Date().timeIntervalSince(naviStartAt) > 30 {
             finish("导航数据超时，请检查定位或改用模拟导航")
             return
@@ -453,7 +513,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     fileprivate func finishFromCallback(_ msg: String, gen: Int) {
         // 必须是真跑过（首帧已到）的这一程才算到达；stopNavi 的迟到伪回调一律丢弃，
         // 否则刚进导航页就会误判"已到达"，导航页卡住不退。
-        guard navigating, gen == naviGeneration, naviInfoReceived else { return }
+        guard navigating, gen == naviGeneration, naviDataReceived else { return }
         finish(msg)
     }
 
@@ -464,7 +524,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         navigating = false
         simulationPaused = false
         naviInfoReceived = false
+        naviDataReceived = false
         naviLaneImage = nil; naviCrossImage = nil
+        clearLaneOverlay(); clearCameraOverlay()
         let arrived = msg.contains("到达")
         if arrived {
             showArrived = true              // 保留导航界面显示「已到达目的地」卡片
@@ -520,10 +582,59 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         speech.speak(u)
     }
     /// 车道信息 / 路口放大图（MotoNav 同款回调，供 HUD 自绘）
+    /// 车道/测速图标撤销：官方发送 #j/#k 清掉圆屏残留叠加层
+    func clearLaneOverlay() {
+        naviLaneImage = nil
+        if lastLaneMsg != "#j" { lastLaneMsg = "#j"; ble.send("#j") }
+    }
+    func clearCameraOverlay() {
+        if lastCamMsg != "#k" { lastCamMsg = "#k"; ble.send("#k") }
+    }
+
+    /// 官方车道码：每车道两位十六进制（背景 + 推荐），与固件 #j 解析对应
     fileprivate func onLanes(back: String, select: String) {
-        let b = back.split(separator: "|").map { Int($0.trimmingCharacters(in: .whitespaces)) ?? 255 }
-        let n = min(b.firstIndex(of: 255) ?? b.count, 8)
+        let bg = back.split(separator: "|").map { Int($0.trimmingCharacters(in: .whitespaces)) ?? 255 }
+        let fr = select.split(separator: "|").map { Int($0.trimmingCharacters(in: .whitespaces)) ?? 255 }
+        let n = min(bg.firstIndex(of: 255) ?? bg.count, 8)
         naviLaneImage = n > 0 ? CreateLaneInfoImageWithLaneInfo(back, select) : nil
+        var hex = ""
+        for i in 0..<n {
+            let a = (0...14).contains(bg[i]) ? bg[i] : 15
+            let b = i < fr.count && (0...14).contains(fr[i]) ? fr[i] : 15
+            hex += String(a, radix: 16) + String(b, radix: 16)
+        }
+        let msg = n > 0 ? "#j,\(hex)" : "#j"
+        if msg != lastLaneMsg { lastLaneMsg = msg; ble.send(msg) }
+    }
+
+    /// 官方电子眼：1 公里内画到小地图（#c），按车速留 20 秒提前量跟踪测速牌（#k）
+    static func camIcon(_ type: Int) -> Int {
+        [0: 2, 1: 1, 2: 3, 3: 4, 4: 5, 5: 6, 6: 7, 8: 8, 9: 9, 10: 10, 11: 11][type] ?? 0
+    }
+    fileprivate func updateCameras(_ list: [AMapNaviCameraInfo]) {
+        var best: AMapNaviCameraInfo?
+        let range = min(1000, max(500, Int(Double(naviSpeedKmh) / 3.6 * 20)))
+        var pts: [(x: Int, y: Int, spd: Int, icon: Int)] = []
+        for c in list {
+            if c.cameraSpeed > 0, c.distance >= 0, c.distance <= range,
+               (best == nil || c.distance < best!.distance) { best = c }
+            if c.distance >= 0, c.distance <= 1000, let p = c.coordinate,
+               let fp = MapFeeder.shared.toFrame(Double(p.latitude), Double(p.longitude)) {
+                pts.append((fp.x, fp.y, max(0, Int(c.cameraSpeed)), Self.camIcon(Int(c.cameraType.rawValue))))
+            }
+        }
+        var msg = "#c"
+        if let fid = MapFeeder.shared.frame?.id, !pts.isEmpty {
+            msg += ",\(fid)"
+            for p in pts.prefix(10) { msg += ",\(p.x),\(p.y),\(p.spd),\(p.icon)" }
+        }
+        if msg != lastCamMsg { lastCamMsg = msg; ble.send(msg) }
+        if let b = best {
+            let speedMsg = "#k,\(max(0, Int(b.cameraSpeed))),\(max(0, Int(b.distance)))"
+            if speedMsg != lastSpeedCamMsg { lastSpeedCamMsg = speedMsg; ble.send(speedMsg) }
+        } else if list.isEmpty {
+            clearCameraOverlay()
+        }
     }
 
     // MARK: - SDK 回调 → 圆屏协议
@@ -541,8 +652,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         remainSeconds = Int(n.routeRemainTime)
         let remain = Int(n.routeRemainDistance)
         remainText = remain >= 1000 ? String(format: "%.1fkm", Double(remain) / 1000) : "\(remain)m"
-        // 同步给导航页 HUD
+        // 同步给导航页 HUD（导航数据已达：诱导或位姿任一即可）
         naviInfoReceived = true
+        naviDataReceived = true
         naviTurnDir = dir
         naviTurnMeters = Int(n.segmentRemainDistance)
         naviInstruction = lastInstruction
@@ -558,7 +670,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                 let coords = r.routeCoordinates.map {
                     CLLocationCoordinate2D(latitude: Double($0.latitude), longitude: Double($0.longitude))
                 }
-                if MapFeeder.shared.onRoute(key: rk, coords: coords) { lastRouteKey = rk }
+                if MapFeeder.shared.onRoute(key: rk, coords: coords) {
+                    lastRouteKey = rk
+                    // 关键：同步权威路线，否则 onNaviLocation 的兜底会用旧 key 把新路线覆盖掉。
+                    activeRouteKey = rk
+                    routeCoords = coords
+                    sendRerouteEnd()        // 新路线已生效，收起「重新规划中」提示条
+                }
             }
         }
         pushGuidance(dist: Int(n.segmentRemainDistance))
@@ -567,6 +685,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     fileprivate func onNaviLocation(_ l: AMapNaviLocation?) {
         guard let l = l, navigating, !finishing else { return }
         // 与 MotoNav 一致：AMapNaviLocation.speed 单位 km/h
+        naviDataReceived = true
+        naviInfoReceived = true   // 位姿也是真实导航数据，不再让「等待高德导航数据」误报
         let kmh = max(0, Int(l.speed))
         speedMps = simulationPaused ? 0 : Double(kmh) / 3.6
         naviSpeedKmh = kmh
@@ -577,12 +697,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             MapFeeder.shared.onLocation(lat: car.latitude, lng: car.longitude,
                                         bearing: Double(l.heading), kmh: kmh)
         }
-        // 兜底补发路线：位姿回调比 onNaviInfo 更稳定（模拟器首帧也可能只来 location）。
-        // 起点预热后 frame 已存在，这里一定能打包出 type=2；onRoute 内部按 key 去重，
-        // 已发过的路线不会重复占用 BLE。
-        if !routeCoords.isEmpty {
-            _ = MapFeeder.shared.onRoute(key: activeRouteKey, coords: routeCoords)
-        }
+        // 路线权威来源只有 startNavi 与 onNaviInfo 的新 rk 分支：
+        // 这里不再按旧 activeRouteKey 重发，否则会把偏航重算后的新路线覆盖回旧路线。
     }
 
     /// NavBase 圆屏协议：方向串 "<dir>,<米>" 驱动大箭头页和橙环；
@@ -768,16 +884,27 @@ private final class NaviCallbacks: NSObject {
         let action = { [weak owner = owner] in guard let o = owner else { return }; body(o) }
         if Thread.isMainThread { action() } else { DispatchQueue.main.async(execute: action) }
     }
+    /// 同 MotoNav NaviSessionCallbacks：回调到达时在回调线程捕获会话代次，
+    /// 切到主线程后再由 RoutePlanner.accepts 过滤，旧 delegate 的迟到回调不会污染新一程。
+    private func onSession(_ guidance: Bool, _ body: @escaping (RoutePlanner) -> Void) {
+        let g = generation
+        let p = owner?.planGeneration ?? 0
+        let action = { [weak owner = owner] in
+            guard let o = owner, o.accepts(g, plan: p, guidance: guidance) else { return }
+            body(o)
+        }
+        if Thread.isMainThread { action() } else { DispatchQueue.main.async(execute: action) }
+    }
     @objc(driveManagerOnCalculateRouteSuccess:)
-    func routeOkOld(_ m: AMapNaviDriveManager) { onMain { $0.routeDone() } }
+    func routeOkOld(_ m: AMapNaviDriveManager) { onSession(false) { $0.routeDone() } }
     @objc(driveManager:onCalculateRouteSuccessWithType:)
-    func routeOkNew(_ m: AMapNaviDriveManager, type: Int) { onMain { $0.routeDone() } }
+    func routeOkNew(_ m: AMapNaviDriveManager, type: Int) { onSession(false) { $0.routeDone() } }
     @objc(driveManager:onCalculateRouteFailure:)
-    func routeFail(_ m: AMapNaviDriveManager, error: NSError?) { onMain { $0.routeFail(error) } }
+    func routeFail(_ m: AMapNaviDriveManager, error: NSError?) { onSession(false) { $0.routeFail(error) } }
     @objc(driveManager:updateNaviInfo:)
-    func naviInfo(_ m: AMapNaviDriveManager, info: AMapNaviInfo?) { onMain { $0.onNaviInfo(info) } }
+    func naviInfo(_ m: AMapNaviDriveManager, info: AMapNaviInfo?) { onSession(true) { $0.onNaviInfo(info) } }
     @objc(driveManager:updateNaviLocation:)
-    func naviLoc(_ m: AMapNaviDriveManager, location: AMapNaviLocation?) { onMain { $0.onNaviLocation(location) } }
+    func naviLoc(_ m: AMapNaviDriveManager, location: AMapNaviLocation?) { onSession(true) { $0.onNaviLocation(location) } }
     @objc(driveManagerDidEndEmulatorNavi:)
     func emuEnd(_ m: AMapNaviDriveManager) {
         let g = generation                 // 在回调线程捕获，落主队列时再比对当前 generation
@@ -798,38 +925,40 @@ private final class NaviCallbacks: NSObject {
         return owner?.speechSpeaking ?? false
     }
     @objc(driveManagerNeedRecalculateRouteForYaw:)
-    func yaw(_ m: AMapNaviDriveManager) { onMain { $0.status = "偏航，正在重新规划…"; $0.sendRerouteStart() } }
+    func yaw(_ m: AMapNaviDriveManager) { onSession(true) { $0.status = "偏航，正在重新规划…"; $0.sendRerouteStart() } }
     @objc(driveManagerNeedRecalculateRouteForTrafficJam:)
-    func jam(_ m: AMapNaviDriveManager) { onMain { $0.status = "前方拥堵，正在重新规划…"; $0.sendRerouteStart() } }
+    func jam(_ m: AMapNaviDriveManager) { onSession(true) { $0.status = "前方拥堵，正在重新规划…"; $0.sendRerouteStart() } }
 
     // 以下回调高德在导航中会主动调用，补齐空实现避免 unrecognized selector 崩溃
     @objc(driveManager:updateGPSSignalStrength:)
-    func gps(_ m: AMapNaviDriveManager, strength: Int) { onMain { $0.sendGpsWeak(strength) } }
+    func gps(_ m: AMapNaviDriveManager, strength: Int) { onSession(true) { $0.sendGpsWeak(strength) } }
     @objc(driveManager:onSuggestChangeMainNaviRoute:)
     func suggest(_ m: AMapNaviDriveManager, info s: AMapNaviSuggestChangeMainNaviRouteInfo?) {
-        onMain { $0.sendFasterRoute(s) }
+        onSession(true) { $0.sendFasterRoute(s) }
     }
     @objc(driveManager:updateCameraInfos:)
-    func cameras(_ m: AMapNaviDriveManager, cams: [AMapNaviCameraInfo]?) {}
+    func cameras(_ m: AMapNaviDriveManager, cams: [AMapNaviCameraInfo]?) {
+        onSession(true) { $0.updateCameras(cams ?? []) }
+    }
     @objc(driveManager:updateTrafficFacilities:)
     func facilities(_ m: AMapNaviDriveManager, list: [AMapNaviTrafficFacilityInfo]?) {}
     @objc(driveManager:updateTrafficStatus:)
     func traffic(_ m: AMapNaviDriveManager, status: [AMapNaviTrafficStatus]?) {
-        onMain { $0.sendTraffic(status) }
+        onSession(true) { $0.sendTraffic(status) }
     }
     @objc(driveManager:showLaneBackInfo:laneSelectInfo:)
     func laneShow(_ m: AMapNaviDriveManager, back: String?, select: String?) {
-        onMain { $0.onLanes(back: back ?? "", select: select ?? "") }
+        onSession(true) { $0.onLanes(back: back ?? "", select: select ?? "") }
     }
     @objc(driveManagerHideLaneInfo:)
-    func laneHide(_ m: AMapNaviDriveManager) { onMain { $0.naviLaneImage = nil } }
+    func laneHide(_ m: AMapNaviDriveManager) { onSession(true) { $0.clearLaneOverlay() } }
     @objc(driveManager:showCrossImage:)
     func crossShow(_ m: AMapNaviDriveManager, image: UIImage?) {
         guard let image = image else { return }
-        onMain { $0.naviCrossImage = image }
+        onSession(true) { $0.naviCrossImage = image }
     }
     @objc(driveManagerHideCrossImage:)
-    func crossHide(_ m: AMapNaviDriveManager) { onMain { $0.naviCrossImage = nil } }
+    func crossHide(_ m: AMapNaviDriveManager) { onSession(true) { $0.naviCrossImage = nil } }
     @objc(driveManager:updateCruiseElecCameraInfos:)
     func cruiseCams(_ m: AMapNaviDriveManager, list: [AMapNaviTrafficFacilityInfo]?) {}
     @objc(driveManager:updateCruiseInfo:)

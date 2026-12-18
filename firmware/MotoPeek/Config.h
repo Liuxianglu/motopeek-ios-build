@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FW_NAME "MotoPeek"
-#define FW_VERSION "v1.5.5"
+#define FW_VERSION "v1.5.6"
 
 // ---- 微雪 ESP32-S3-Touch-AMOLED-1.75 硬件引脚 ----
 #define LCD_SDIO0 4
@@ -46,6 +46,7 @@
 // ---- 蓝牙配对 / 媒体 HID / AMS（NimBLE）----
 #define PAIR_WINDOW_MS    120000UL   // 开机 2 分钟内允许配对新手机
 #define AUTH_TIMEOUT_MS   60000UL    // 连上 60 秒未通过验证则断开
+#define STALE_MS          10000UL    // 同 MotoNav：导航中 10 秒没有手机数据就提示「数据中断」
 #define GENERIC_HID       0x03C2     // HID 设备 Appearance
 // AMS 与配对链路状态（在 Protocol.h 定义实体）
 extern volatile bool bleAuthed;         // 当前连接已加密并通过配对

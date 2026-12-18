@@ -106,11 +106,11 @@ struct PeekNavOverlay: View {
     let onOverview: () -> Void
     let onMute: () -> Void
     let onNight: () -> Void
-    let onSettings: () -> Void
+    let onSettings: () -> Void          // 收起 HUD，导航继续（同 MotoNav）
     let onEnd: () -> Void
     let onPause: () -> Void
     let onCycleSpeed: () -> Void
-    let onTraffic: () -> Void
+    var onShowNativeUI: (() -> Void)? = nil
     let onLayout: (PeekPanelHeights) -> Void
 
     @State private var holding = false
@@ -157,8 +157,9 @@ struct PeekNavOverlay: View {
             Button("模拟车速 \(readout.simulationSpeed) km/h", action: onCycleSpeed)
         }
         Button("返回设置（导航继续）", action: onSettings)
-        Button("切换路况颜色", action: onTraffic)
-        Button("退出导航", role: .destructive, action: onEnd)
+        if let onShowNativeUI {
+            Button("完整导航提示", action: onShowNativeUI)
+        }
         Button("取消", role: .cancel) {}
     }
 
@@ -402,11 +403,11 @@ struct PeekNaviScreen: View {
                                onOverview: drive.toggleOverview,
                                onMute: { router.voiceMuted.toggle() },
                                onNight: { settings.night = nightMap ? 1 : 2 },
-                               onSettings: exitNavi,   // 走完整退出，不能只关页面留 SDK 在后台导航
+                               onSettings: hideOverlay,   // 同 MotoNav：只收起 HUD，导航继续
                                onEnd: exitNavi,
                                onPause: { router.toggleSimulationPause() },
                                onCycleSpeed: { router.cycleSimulationSpeed() },
-                               onTraffic: { drive.toggleTraffic() },
+                               onShowNativeUI: { drive.view?.showUIElements = true },
                                onLayout: { panelHeights = $0 })
             }
         }
@@ -439,6 +440,10 @@ struct PeekNaviScreen: View {
         // SDK 首帧还没到时明确显示原因，不把「—」当成正常状态糊过去
         if !router.naviInfoReceived { return "等待高德导航数据 · 检查定位或改用模拟导航" }
         return router.simulating ? "模拟导航 · \(router.simSpeed) km/h" : ""
+    }
+    /// 同 MotoNav：收起导航 HUD，但 SDK 导航继续在后台跑，可从导航页「回到导航」恢复
+    private func hideOverlay() {
+        router.showNaviScreen = false
     }
     private func exitNavi() {
         router.dismissArrival()

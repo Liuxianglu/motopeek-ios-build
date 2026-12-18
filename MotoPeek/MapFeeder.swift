@@ -88,6 +88,12 @@ final class MapFeeder: ObservableObject {
         onLocation(lat: g.lat, lng: g.lng, bearing: 0, kmh: 0)
     }
 
+    /// 高德 GCJ-02 坐标 → 小地图平面坐标（米）；同 MotoNav，供电子眼叠加层使用
+    func toFrame(_ lat: Double, _ lng: Double) -> (x: Int, y: Int)? {
+        guard let f = frame else { return nil }
+        return (Int(f.x(lng).rounded()), Int(f.y(lat).rounded()))
+    }
+
     /// 开始导航 / 巡航时立刻准备底图
     func start() {
         guard let f = frame, let p = pose else { return }

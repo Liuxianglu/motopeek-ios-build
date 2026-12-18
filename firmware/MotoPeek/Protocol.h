@@ -16,6 +16,15 @@
 // NAV 导航桥接声明：实体在 NavPort.h 中定义，本文件只调用
 extern bool navDirty, cruiseOn, inNav, ringActive, tripOn;
 extern bool cleanOn, mapOn, hasCam;
+extern unsigned long lastRxMs;   // 实体在 NavPort/NavGlobals.h
+extern bool staleShown;
+extern int camLimit, camDist, laneN;
+extern uint8_t laneBg[8], laneFr[8];
+extern int mapCamN, mapCamFrame;
+extern int32_t mapCamX[10], mapCamY[10];
+extern int mapCamSpd[10], mapCamTyp[10];
+extern int8_t mapCamPref[10], mapCamPrefK[10];
+extern float mapCamPrefA[10], mapCamLockH[10];
 extern String navDir;
 extern int navDist, laneN;
 void navMapReset();
@@ -88,6 +97,12 @@ static void copyTo(char *dst, int cap, const char *src) {
   strncpy(dst, src, cap - 1);
   dst[cap - 1] = 0;
 }
+static inline int navHex(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return 15;
+}
 
 static void handleCommand(const char *line) {
   if (!line || !*line) return;
@@ -95,8 +110,8 @@ static void handleCommand(const char *line) {
   char tmp[768];
   strncpy(tmp, line, sizeof(tmp) - 1);
   tmp[sizeof(tmp) - 1] = 0;
-  char *f[32];
-  int n = splitFields(tmp, f, 32);   // 32 段：#RT 路线点(20字段) + #WXR 24根降水柱(29字段)
+  char *f[48];
+  int n = splitFields(tmp, f, 48);   // 48 段：#c 电子眼 10 点(42 段) / #WXR 降水柱(29 字段)
 
   if (!strcmp(f[0], "P")) return;                                  // 心跳
   if (!strcmp(f[0], "C") || !strcmp(f[0], "#C")) {                // 结束导航
@@ -341,6 +356,54 @@ static void handleCommand(const char *line) {
     nav.routeN = cnt; nav.dirty = true; return;
   }
   if (!strcmp(f[0], "#SL") && n >= 2) { nav.limit = atoi(f[1]); nav.dirty = true; return; }
+  // ---- 官方导航叠加层：测速牌 / 车道 / 小地图电子眼（与 MotoNav 协议一致）----
+  if (!strcmp(f[0], "#k")) {                              // #k,限速,距离；只有 #k 表示撤销测速牌
+    if (n >= 3) { hasCam = true; camLimit = constrain(atoi(f[1]), 0, 300); camDist = constrain(atoi(f[2]), 0, 100000); }
+    else hasCam = false;
+    navDirty = true; return;
+  }
+  if (!strcmp(f[0], "#j")) {                              // #j,十六进制车道；只有 #j 表示清车道
+    laneN = 0;
+    if (n >= 2 && f[1][0]) {
+      int len = strlen(f[1]) / 2, m = min(len, 8);
+      for (int i = 0; i < m; i++) {
+        laneBg[i] = navHex(f[1][2 * i]);
+        laneFr[i] = navHex(f[1][2 * i + 1]);
+      }
+      laneN = m;
+    }
+    navDirty = true; return;
+  }
+  if (!strcmp(f[0], "#c")) {                              // #c,frame,x,y,限速,图标,...；只有 #c 清空
+    int oldN = mapCamN;
+    int32_t oldX[MCAM_MAX], oldY[MCAM_MAX]; int oldT[MCAM_MAX];
+    int8_t oldP[MCAM_MAX], oldK[MCAM_MAX]; float oldH[MCAM_MAX], oldA[MCAM_MAX];
+    for (int i = 0; i < oldN; i++) {
+      oldX[i] = mapCamX[i]; oldY[i] = mapCamY[i]; oldT[i] = mapCamTyp[i];
+      oldP[i] = mapCamPref[i]; oldK[i] = mapCamPrefK[i];
+      oldH[i] = mapCamLockH[i]; oldA[i] = mapCamPrefA[i];
+    }
+    mapCamN = 0;
+    if (n >= 6) {
+      mapCamFrame = atoi(f[1]);
+      for (int i = 2; i + 3 < n && mapCamN < MCAM_MAX; i += 4) {
+        int32_t x = atoi(f[i]), y = atoi(f[i + 1]);
+        int spd = atoi(f[i + 2]), typ = atoi(f[i + 3]);
+        int8_t pref = -1, prefK = 0; float lockH = 0, prefA = 0;
+        for (int k = 0; k < oldN; k++) {
+          if (oldX[k] == x && oldY[k] == y && oldT[k] == typ) {
+            pref = oldP[k]; prefK = oldK[k]; lockH = oldH[k]; prefA = oldA[k]; break;
+          }
+        }
+        mapCamX[mapCamN] = x; mapCamY[mapCamN] = y;
+        mapCamSpd[mapCamN] = spd; mapCamTyp[mapCamN] = typ;
+        mapCamPref[mapCamN] = pref; mapCamPrefK[mapCamN] = prefK;
+        mapCamLockH[mapCamN] = lockH; mapCamPrefA[mapCamN] = prefA;
+        mapCamN++;
+      }
+    }
+    navDirty = true; return;
+  }
   if (!strcmp(f[0], "#v")  && n >= 2) { int v = constrain(atoi(f[1]), -1, 300); navMapSetSpeed(v); nav.speed = v; nav.dirty = true; return; }
   if (!strcmp(f[0], "#NC") && n >= 2) { nav.camDist = atoi(f[1]); nav.dirty = true; return; }
   // ---- v5.0 路况着色 ----
@@ -413,6 +476,10 @@ static bool cmdEndsWithPartialUtf8() {
 }
 
 void feedProtocol(const uint8_t *data, size_t len) {
+  if (len) {
+    lastRxMs = millis();
+    if (staleShown) { staleShown = false; navDirty = true; }   // 收到任意手机数据，清掉数据中断提示
+  }
   if (len && data[0] == 'V') { feedCover(data, len); return; }   // Peek 专辑封面二进制包
   if (len && data[0] == 'B') { navMapBitmap(data, len); return; } // NAV 文字位图（大箭头页路名/底部）
   if (len && data[0] == 'M') {                                   // bulk：type=3 光栅 / 2 路线 / 4 原路线

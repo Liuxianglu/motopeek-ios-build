@@ -67,6 +67,8 @@ void navMapReset() {
   progReset(); ringActive = false; ringShown = 0; ringDir = "";
   trafN = 0; rerouteAt = 0; fasterAt = 0; fasterMin = 0; gpsWeak = false;   // 清掉路况/提示条，避免残留到下一段行程
   posFrame = -1; routeFrame = -1; ghostFrame = -1;                          // 清帧号，避免跨行程残留导致路线被跳过
+  corrX = corrY = 0; corrAt = 0; hdgRate = 0;                              // 清掉位姿平滑残差
+  mapCamN = 0; mapCamFrame = -1;                                            // 清掉小地图电子眼
   cancelPendingRaster();
   rasterBackValid = false;
   mapValid = false; rasterValid = false;
@@ -76,13 +78,26 @@ void navMapReset() {
 // #p,frameId,x*10,y*10,hdg,kmh —— 米制坐标系，frameId 与光栅/路线包头一致
 void navMapSetPose(int frame, int xdm, int ydm, int hdg, int kmh) {
   uint32_t now = millis();
-  float dh = 0;
-  if (posAt && now - posAt < 1000 && now >= posAt) {
-    dh = hdg - posHdg;
-    while (dh > 180) dh -= 360;
-    while (dh < -180) dh += 360;
-    hdgRate = dh / fmaxf(0.05f, (now - posAt) / 1000.0f);
-  } else hdgRate = 0;
+  // 与 MotoNav 官方 #p 处理一致：转弯角速度 + 0.4 秒平滑修正，
+  // 让 1Hz 定位之间的车标连续，而不是每次 #p 直接跳到新坐标。
+  float newRate = 0;
+  if (frame == posFrame && posAt && now >= posAt) {
+    float fdt = (now - posAt) / 1000.0f;
+    float dhd = hdg - posHdg;
+    while (dhd > 180) dhd -= 360;
+    while (dhd < -180) dhd += 360;
+    if (fdt > 0.3f && fdt < 2.5f && kmh >= 6 && fabsf(dhd) < 120) {
+      newRate = constrain(dhd / fdt, -45.0f, 45.0f);
+    }
+    float px, py, ph;
+    predictPose(now, 0, px, py, ph);
+    float ex = px - xdm / 10.0f, ey = py - ydm / 10.0f;
+    float rem = corrAt ? fmaxf(0, 1 - (now - corrAt) / 400.0f) : 0;
+    ex += corrX * rem; ey += corrY * rem;
+    if (ex * ex + ey * ey < 60 * 60) { corrX = ex; corrY = ey; corrAt = now; }
+    else { corrX = corrY = 0; corrAt = 0; }
+  }
+  hdgRate = newRate;
   posFrame = frame;
   // 位姿帧为权威：若已有路线/原路线但帧号与最新位姿不一致（包乱序或跨程残留），
   // 直接纠正，否则 MapFrame.h / NavigationMarkers.h 的 frame 校验会跳过整条路线。
@@ -96,7 +111,8 @@ void navMapSetPose(int frame, int xdm, int ydm, int hdg, int kmh) {
   posKmh = kmh;
   posAt = now;
   speedKmh = kmh; speedAt = now;
-  inNav = true;
+  // 官方 #p 从不在待机时激活地图：只有已经进入导航页（S/#z/#e）才保持 inNav。
+  if (nav.active) inNav = true;
   navDirty = true;
 }
 
