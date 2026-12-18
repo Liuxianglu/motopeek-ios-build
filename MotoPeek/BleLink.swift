@@ -262,16 +262,52 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         return true
     }
 
-    /// NavBase 的 HomeClock 收 epoch 秒 + 时区偏移秒，不是 "HH:mm,yyyy-MM-dd"
+    /// Peek 主页时钟：#TIME,HH:mm,yyyy-MM-dd（NavBase 的 epoch 格式会被 Peek 误显示）
     func syncClock() {
-        let epoch = Int64(Date().timeIntervalSince1970.rounded(.down))
-        let offset = TimeZone.current.secondsFromGMT()
-        send("#TIME,\(epoch),\(offset)")
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"; let t = f.string(from: Date())
+        f.dateFormat = "yyyy-MM-dd"; let d = f.string(from: Date())
+        send("#TIME,\(t),\(d)")
     }
 
-    /// NavBase 没有 'V' 封面包通道：二进制里出现逗号会被误解析成导航方向串。
-    /// 保留空实现，AutoSync 的封面调用点不用改也不会污染协议。
-    func sendCover(_ image: UIImage) {}
+    /// 200×200 RGB565 专辑封面，分块 'V' 包推送（Peek 音乐页原协议）
+    func sendCover(_ image: UIImage) {
+        let size = 200
+        guard let cg = rgbBitmap(image, size: size) else { note("封面转换失败"); return }
+        let total = size * size
+        var pixels = [UInt8]()
+        pixels.reserveCapacity(total * 2)
+        for i in 0..<total {
+            let r = cg[i * 4], g = cg[i * 4 + 1], b = cg[i * 4 + 2]
+            let v = UInt16((UInt16(r) >> 3) << 11 | (UInt16(g) >> 2) << 5 | (UInt16(b) >> 3))
+            pixels.append(UInt8(v & 0xff))
+            pixels.append(UInt8(v >> 8))
+        }
+        let chunk = 100
+        var off = 0
+        var coverChunks: [Data] = []
+        while off < total {
+            let n = min(chunk, total - off)
+            var p = Data([0x56, UInt8(off & 0xff), UInt8(off >> 8), UInt8(n & 0xff), UInt8(n >> 8)])
+            p.append(contentsOf: pixels[off * 2..<(off + n) * 2])
+            coverChunks.append(p)
+            off += n
+        }
+        coverPending = coverChunks
+        note("封面已排队 \(coverChunks.count) 包")
+        pump()
+    }
+
+    private func rgbBitmap(_ image: UIImage, size: Int) -> [UInt8]? {
+        guard let cgImage = image.cgImage else { return nil }
+        var out = [UInt8](repeating: 0, count: size * size * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: &out, width: size, height: size,
+                                  bitsPerComponent: 8, bytesPerRow: size * 4, space: cs,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
+        return out
+    }
 
     /// 'M' 大块数据：15 字节头 'M',type,id,parts(2),seq(2),total(4),off(4) + 数据。
     /// type=2 路线 / type=3 光栅；同类型旧批直接作废，导航文字命令始终优先。
