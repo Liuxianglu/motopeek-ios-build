@@ -155,6 +155,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let m = AMapNaviDriveManager.sharedInstance()
         m.delegate = nil
         if let d = (naviCb as AnyObject) as? AMapNaviDriveManagerDelegate { m.delegate = d }
+        // 导航过程数据（诱导/位姿/路况/电子眼/车道/路口图）走 DataRepresentable，
+        // 必须单独注册，否则这些回调一个都不会到 —— 手机 HUD 不更新、圆屏车标不动。
+        if let rep = naviCb.asDataRepresentative { m.addDataRepresentative(rep) }
     }
 
     // MARK: - 定位
@@ -406,10 +409,12 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     /// 两次 SDK 回调之间按车速推算剩余距离，圆屏数字更顺
     private func tickFn() {
-        // 看门狗：SDK 接受了启动但首帧一直不来（室内无定位等），12 秒后自动退回，
-        // 避免导航页停在"等待高德导航数据"永久卡住。
+        // 看门狗：SDK 接受了启动但首帧一直不来才退回，避免导航页永久卡住。
+        // 放宽到 30 秒：模拟导航/室内无 GPS 时首帧诱导回调可能较慢，
+        // 太短会误杀正常导航（表现为"点模拟导航十几秒就闪退回选择页"）。
+        // 修复 DataRepresentative 注册后 onNaviInfo 会正常到达，此看门狗仅作极端兜底。
         if navigating, !finishing, !naviInfoReceived,
-           Date().timeIntervalSince(naviStartAt) > 12 {
+           Date().timeIntervalSince(naviStartAt) > 30 {
             finish("导航数据超时，请检查定位或改用模拟导航")
             return
         }
@@ -750,6 +755,14 @@ private final class NaviCallbacks: NSObject {
     override init() {
         super.init()
         class_addProtocol(NaviCallbacks.self, AMapNaviDriveManagerDelegate.self)
+        // 关键：诱导信息/位姿/路况等更新回调属于 AMapNaviDriveDataRepresentable，
+        // 不在 AMapNaviDriveManagerDelegate 里。只注册 delegate 会导致 onNaviInfo/
+        // onNaviLocation/traffic 永不触发（车标不动、HUD 不更新、看门狗误杀）。
+        // 这里同时登记 dataRepresentable 协议，再由 attachNavi 用 addDataRepresentative 注册。
+        class_addProtocol(NaviCallbacks.self, AMapNaviDriveDataRepresentable.self)
+    }
+    var asDataRepresentative: AMapNaviDriveDataRepresentable? {
+        (self as AnyObject) as? AMapNaviDriveDataRepresentable
     }
     private func onMain(_ body: @escaping (RoutePlanner) -> Void) {
         let action = { [weak owner = owner] in guard let o = owner else { return }; body(o) }
