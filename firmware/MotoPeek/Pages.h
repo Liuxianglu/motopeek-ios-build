@@ -463,7 +463,12 @@ void drawHomePage() {
   fbClear(C_BLACK);
   // 主页与导航共用一页，按导航状态自动切换：
   // 无导航 → 超级马里奥主页（像素时钟）；开始导航/巡航 → 马里奥风格真实城市地图导航
-  if (!nav.active) { drawMarioHome(millis() / 90); return; }
+  //
+  // 底图 bulk 到齐前先保持主页：App 一按导航就发 #e/S/#z 把 nav.active 置真，
+  // 但光栅地图还要几百毫秒~几秒才传完解码。旧逻辑这时进导航页只画「等待画面/CRUISE 大字」，
+  // 用户会先看到那个临时画面再闪成地图。现在数据没就绪就继续画主页，
+  // 等底图与位姿帧对齐后再一次性切入真正的导航地图，中间不再闪占位画面。
+  if (!nav.active || !navMapDataReady()) { drawMarioHome(millis() / 90); return; }
 
   // 导航页使用从 NAV 移植的完整光栅地图/路线/HUD（Peek 的音乐/天气/胎压页不受影响）。
   // onWaitScreen 由 NAV 导航模块维护，主页无导航时仍走超级马里奥时钟。
