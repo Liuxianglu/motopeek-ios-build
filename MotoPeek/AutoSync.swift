@@ -380,8 +380,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         let t = currentAmsPosition()
         var idx = 0
         for (i, l) in lyricLines.enumerated() where l.0 <= t { idx = i }
-        let a = safeLyric(lyricLines[idx].1)
-        let b = idx + 1 < lyricLines.count ? safeLyric(lyricLines[idx + 1].1) : ""
+        _ = safeLyric(lyricLines[idx].1)
         // NavBase 没有 #LY1/#LY2：会被 #L<leadMs> 分支误解析成「关闭位置预判」，已停发
     }
 
@@ -520,8 +519,7 @@ final class AutoSync: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard !lyricLines.isEmpty else { return }
         var idx = 0
         for (i, l) in lyricLines.enumerated() where l.0 <= t { idx = i }
-        let a = safeLyric(lyricLines[idx].1)
-        let b = idx + 1 < lyricLines.count ? safeLyric(lyricLines[idx + 1].1) : ""
+        _ = safeLyric(lyricLines[idx].1)
         // NavBase 没有 #LY1/#LY2：会被 #L<leadMs> 分支误解析成「关闭位置预判」，已停发
     }
 
