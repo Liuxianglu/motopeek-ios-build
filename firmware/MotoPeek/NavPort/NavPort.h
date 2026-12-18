@@ -1,0 +1,137 @@
+#pragma once
+// ============================================================================
+// MotoPeek 的 NAV 导航移植桥：
+//   Peek 的 Mario 主页 / 音乐 / 天气 / 胎压页代码完全保留；
+//   这里只引入 NAV 的光栅地图、路线、HUD、转向环与大箭头页。
+//   所有模块扁平放在 NavPort 目录，保证 Arduino 构建时能正确复制。
+// ============================================================================
+#include <miniz.h>
+#include "NavGlobals.h"
+#include "TripProgress.h"
+#include "DragonRadar.h"
+#include "VectorDrawing.h"
+#include "ProgressRings.h"
+#include "LaneDrawing.h"
+#include "TextBitmaps.h"
+#include "MapState.h"
+#include "VectorMapReceiver.h"
+#include "RasterDecoder.h"
+#include "RowWorker.h"
+#include "RasterRenderer.h"
+#include "RouteRenderer.h"
+#include "RasterWorkQueue.h"
+#include "BulkReceiver.h"
+#include "TextBitmapReceiver.h"
+#include "MapPrimitives.h"
+#include "MapHud.h"
+#include "CameraOverlay.h"
+#include "NavigationMarkers.h"
+#include "RadarEffects.h"
+#include "MapFrame.h"
+#include "NavigationPage.h"
+
+// ---- 与 Peek 主循环/协议层的桥接 ----
+void navMapInit() {
+  mapInit();                 // 路线/光栅/图块缓冲
+  initViceSampling();        // 罪恶都市底图轮廓采样
+  themeIdx = 1;              // App 默认罪恶都市；pushAll 会再下发一次
+  for (int i = 0; i < IMG_SLOTS; i++) {
+    imgs[i].show = (uint8_t *)ps_malloc(IMG_MAX);
+    imgs[i].recv = (uint8_t *)ps_malloc(IMG_MAX);
+    imgs[i].showW = imgs[i].showH = 0;
+    imgs[i].recvId = -1;
+  }
+}
+
+void navMapBulk(const uint8_t *d, size_t n) { handleBulk(d, (int)n); }
+void navMapBitmap(const uint8_t *d, size_t n) { handleBitmap(d, (int)n); }
+
+void navMapPoll() {
+  pollRasterWork();          // 分片解码光栅，完成后回 K,3,id
+  updateRingTarget();
+  animateRing();
+  updateStats();
+  if (pendingAck.length()) {
+    notifyText(pendingAck);
+    pendingAck = "";
+  }
+}
+
+void navMapFrame() { drawNavFrame(); }
+
+void navMapReset() {
+  inNav = false; cruiseOn = false; cleanOn = false;
+  navDir = ""; navDist = 0; navAngle = NAN;
+  speedKmh = -1; speedAt = 0; hasCam = false; camLimit = camDist = 0; laneN = 0;
+  tripOn = false; tripRemainM = tripEta = tripLights = 0; lightDist = -1;
+  progReset(); ringActive = false; ringShown = 0; ringDir = "";
+  cancelPendingRaster();
+  rasterBackValid = false;
+  mapValid = false; rasterValid = false;
+  viewInit = false;
+}
+
+// #p,frameId,x*10,y*10,hdg,kmh —— 米制坐标系，frameId 与光栅/路线包头一致
+void navMapSetPose(int frame, int xdm, int ydm, int hdg, int kmh) {
+  uint32_t now = millis();
+  float dh = 0;
+  if (posAt && now - posAt < 1000 && now >= posAt) {
+    dh = hdg - posHdg;
+    while (dh > 180) dh -= 360;
+    while (dh < -180) dh += 360;
+    hdgRate = dh / fmaxf(0.05f, (now - posAt) / 1000.0f);
+  } else hdgRate = 0;
+  posFrame = frame;
+  posX = xdm / 10.0f;
+  posY = ydm / 10.0f;
+  posHdg = hdg;
+  posKmh = kmh;
+  posAt = now;
+  speedKmh = kmh; speedAt = now;
+  inNav = true;
+  navDirty = true;
+}
+
+void navMapSetSpeed(int kmh) {
+  speedKmh = constrain(kmh, -1, 300);
+  speedAt = millis();
+  posKmh = speedKmh < 0 ? 0 : speedKmh;
+  navDirty = true;
+}
+
+void navMapSetEta(int remainM, int etaHHMM, int lights) {
+  tripRemainM = remainM; tripEta = etaHHMM; tripLights = lights;
+  tripOn = remainM > 0;
+  if (tripOn) {
+    long total = progDone + tripRemainM;
+    if (progLastRm >= 0 && total > 0) tripProgress.sample((float)progDone / total, millis());
+    progLastRm = remainM; progLastAt = millis();
+  }
+  navDirty = true;
+}
+
+void navMapSetDir(const String &dir, int distM, float angle) {
+  navDir = dir;
+  navDist = distM;
+  navAngle = isnan(angle) ? NAN : angle;
+  inNav = true;
+  ringDir = "";
+  navDirty = true;
+}
+
+void navMapSetTheme(int t) {
+  int nt = constrain(t, 0, 11);
+  if (nt != themeIdx) {
+    themeIdx = nt;
+    cancelPendingRaster();
+    rasterValid = false; rasterBackValid = false; mapValid = false;
+    bulks[1].done = false; bulks[2].done = false; bulks[3].done = false;
+    viewInit = false;
+  }
+  navDirty = true;
+}
+
+void navMapSetLead(int ms) { leadMs = constrain(ms, 0, 800); navDirty = true; }
+void navMapSetClean(bool on) { cleanOn = on; navDirty = true; }
+void navMapSetMapOn(bool on) { mapOn = on; navDirty = true; }
+void navMapSetNight(bool on) { nightOn = on; navDirty = true; }
