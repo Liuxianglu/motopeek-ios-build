@@ -215,7 +215,7 @@ void drawNavHints(int bannerY) {
     String dots = String("...").substring(0, 1 + (now / 400) % 3);
     drawBanner("REROUTING" + dots, bannerY, C_ORANGE);
   } else if (fasterAt) {
-    drawBanner("FASTER ROUTE  -" + String(fasterMin) + "min", bannerY, C_GREEN);
+    drawBanner(fasterMin > 0 ? ("FASTER ROUTE  -" + String(fasterMin) + "min") : "FASTER ROUTE", bannerY, C_GREEN);
   }
   if (gpsWeak) {                                                  // 左上角：橙色 “GPS” 加一条斜杠
     const int gx = CX - 128, gy = 150;

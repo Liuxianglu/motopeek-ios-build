@@ -123,6 +123,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var lastRoadText = ""
     private var lastBottomText = ""
     private var lastRouteKey = ""
+    private var lastGpsWeak = false
 
     override init() {
         amapKey = UserDefaults.standard.string(forKey: "motopeek.amapkey") ?? ""
@@ -273,6 +274,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         routeOptions = opts
         selectedRouteIndex = 0
         status = "找到 \(opts.count) 条高德路线，点一条开始"
+        sendRerouteEnd()   // 重算完成：收起圆屏"重新规划中"提示条
         selectRoute(0)
     }
 
@@ -564,6 +566,58 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         }
     }
 
+    // MARK: - 圆屏导航提示条 / 路况（对应固件 #y / #u / #x / #h）
+    /// 重新规划中：偏航/拥堵重算时亮提示条；算路成功后收起。
+    fileprivate func sendRerouteStart() {
+        guard navigating, !finishing else { return }
+        ble.send("#y,1")
+    }
+    fileprivate func sendRerouteEnd() {
+        ble.send("#y,0")
+    }
+    /// 前方路况光柱：高德返回按路段顺序的 [AMapNaviTrafficStatus]，
+    /// 每段有 length（米）和 status（0未知/1通畅/2缓行/3阻塞/4严重阻塞）。
+    /// 固件需要「离起点的累计米数」的三元组 (起,止,状态)，这里累加 length 换算，
+    /// 只发缓行以上（>=2）的段，合并相邻同状态段，最多 10 组（固件 TRAF_MAX=40）。
+    fileprivate func sendTraffic(_ list: [AMapNaviTrafficStatus]?) {
+        guard navigating, !finishing else { return }
+        guard let list = list, !list.isEmpty else { ble.send("#u"); return }
+        var cursor = 0                       // 距路线起点累计米数
+        var groups: [(a: Int, b: Int, s: Int)] = []
+        for item in list {
+            let len = max(0, Int(item.length))
+            let raw = Int(item.status.rawValue)
+            // 高德新版 dkgreen 表达（100~400）归一到 0~4；老枚举 0~4 原样使用
+            let st: Int
+            if raw >= 400 { st = 4 }
+            else if raw >= 300 { st = 3 }
+            else if raw >= 200 { st = 2 }
+            else if raw >= 100 { st = 1 }
+            else { st = raw }
+            let a = cursor, b = cursor + len
+            cursor = b
+            if st < 2 { continue }            // 未知/通畅不画
+            if let last = groups.indices.last, groups[last].s == st, groups[last].b == a {
+                groups[last].b = b            // 相邻同状态合并
+            } else if groups.count < 10 {
+                groups.append((a, b, st))
+            }
+        }
+        if groups.isEmpty { ble.send("#u"); return }
+        let fields = groups.map { "\($0.a),\($0.b),\($0.s)" }.joined(separator: ",")
+        ble.send("#u," + fields)
+    }
+    /// GPS 信号弱：高德强度等级 <=1 视为弱（0 无信号 / 1 弱 / 2 中 / 3 强 / 4 很强）
+    fileprivate func sendGpsWeak(_ strength: Int) {
+        let weak = strength <= 1
+        if weak != lastGpsWeak { lastGpsWeak = weak; ble.send("#x,\(weak ? 1 : 0)") }
+    }
+    /// 更快路线建议：不同高德版本 info 字段名不一，统一发 "#h"（固件显示 "FASTER ROUTE"，不依赖具体属性）
+    fileprivate func sendFasterRoute(_ info: AMapNaviSuggestChangeMainNaviRouteInfo?) {
+        _ = info   // 保留参数以匹配回调签名，不读取不确定字段，保证跨 SDK 版本编译稳定
+        ble.send("#h")
+    }
+
     // MARK: - 工具
     private func clean(_ s: String) -> String {
         s.replacingOccurrences(of: ",", with: " ").replacingOccurrences(of: "\n", with: " ")
@@ -686,21 +740,25 @@ private final class NaviCallbacks: NSObject {
         return owner?.speechSpeaking ?? false
     }
     @objc(driveManagerNeedRecalculateRouteForYaw:)
-    func yaw(_ m: AMapNaviDriveManager) { onMain { $0.status = "偏航，正在重新规划…" } }
+    func yaw(_ m: AMapNaviDriveManager) { onMain { $0.status = "偏航，正在重新规划…"; $0.sendRerouteStart() } }
     @objc(driveManagerNeedRecalculateRouteForTrafficJam:)
-    func jam(_ m: AMapNaviDriveManager) { onMain { $0.status = "前方拥堵，正在重新规划…" } }
+    func jam(_ m: AMapNaviDriveManager) { onMain { $0.status = "前方拥堵，正在重新规划…"; $0.sendRerouteStart() } }
 
     // 以下回调高德在导航中会主动调用，补齐空实现避免 unrecognized selector 崩溃
     @objc(driveManager:updateGPSSignalStrength:)
-    func gps(_ m: AMapNaviDriveManager, strength: Int) {}
+    func gps(_ m: AMapNaviDriveManager, strength: Int) { onMain { $0.sendGpsWeak(strength) } }
     @objc(driveManager:onSuggestChangeMainNaviRoute:)
-    func suggest(_ m: AMapNaviDriveManager, info s: AMapNaviSuggestChangeMainNaviRouteInfo?) {}
+    func suggest(_ m: AMapNaviDriveManager, info s: AMapNaviSuggestChangeMainNaviRouteInfo?) {
+        onMain { $0.sendFasterRoute(s) }
+    }
     @objc(driveManager:updateCameraInfos:)
     func cameras(_ m: AMapNaviDriveManager, cams: [AMapNaviCameraInfo]?) {}
     @objc(driveManager:updateTrafficFacilities:)
     func facilities(_ m: AMapNaviDriveManager, list: [AMapNaviTrafficFacilityInfo]?) {}
     @objc(driveManager:updateTrafficStatus:)
-    func traffic(_ m: AMapNaviDriveManager, status: [AMapNaviTrafficStatus]?) {}
+    func traffic(_ m: AMapNaviDriveManager, status: [AMapNaviTrafficStatus]?) {
+        onMain { $0.sendTraffic(status) }
+    }
     @objc(driveManager:showLaneBackInfo:laneSelectInfo:)
     func laneShow(_ m: AMapNaviDriveManager, back: String?, select: String?) {
         onMain { $0.onLanes(back: back ?? "", select: select ?? "") }
