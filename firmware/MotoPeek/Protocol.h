@@ -375,9 +375,9 @@ static void handleCommand(const char *line) {
     navDirty = true; return;
   }
   if (!strcmp(f[0], "#c")) {                              // #c,frame,x,y,限速,图标,...；只有 #c 清空
-    int oldN = mapCamN;
-    int32_t oldX[MCAM_MAX], oldY[MCAM_MAX]; int oldT[MCAM_MAX];
-    int8_t oldP[MCAM_MAX], oldK[MCAM_MAX]; float oldH[MCAM_MAX], oldA[MCAM_MAX];
+    int oldN = min(mapCamN, 10);
+    int32_t oldX[10], oldY[10]; int oldT[10];
+    int8_t oldP[10], oldK[10]; float oldH[10], oldA[10];
     for (int i = 0; i < oldN; i++) {
       oldX[i] = mapCamX[i]; oldY[i] = mapCamY[i]; oldT[i] = mapCamTyp[i];
       oldP[i] = mapCamPref[i]; oldK[i] = mapCamPrefK[i];
