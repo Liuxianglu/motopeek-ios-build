@@ -297,7 +297,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         }
         // NavBase 的路线来自 'M' type=2 bulk（米制差分折线），圆屏按同一米制坐标系贴路网画洋红线。
         // 用路线 id + 点数做 key，重选/重算路时自动重发。
-        _ = MapFeeder.shared.onRoute(key: "\(opt.id)-\(routeCoords.count)", coords: routeCoords)
+        _ = MapFeeder.shared.onRoute(key: "\(routeOptions[i].id)-\(routeCoords.count)", coords: routeCoords)
     }
 
     // MARK: - 模拟导航（SDK 引擎沿真实路线跑完整程）
