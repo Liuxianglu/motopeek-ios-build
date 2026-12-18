@@ -1,8 +1,9 @@
 #pragma once
 // 位图地图采样和绘制。由 MotoNav.ino 按依赖顺序包含，仅编译一次。
 // v5.7 改成按行分给两个核心画（参数放在全局变量里）
-struct { float cx, cy, sc, cs, sn; uint16_t pal[16]; uint16_t *fb; bool pix2; int32_t viceGain; int viceRotation; } RM;
+struct { float cx, cy, sc, cs, sn; uint16_t pal[16]; uint16_t *fb; bool pix2; bool extrude; uint16_t wall; int32_t viceGain; int viceRotation; } RM;
 #define PIXB 3                                      // v6.1 掌机像素：3×3 个屏幕像素当一个大像素
+#define EXTRUDE_H 8                                 // v1.5.8 伪 2.5D：建筑屋顶向屏幕上方抬升的像素高度
 
 void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
   uint16_t *fb = RM.fb;
@@ -10,6 +11,8 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
   float cx = RM.cx, cy = RM.cy, sc = RM.sc, cs = RM.cs, sn = RM.sn;
   float inv = 1.0f / sc, kpx = inv / rasMpp;
   int32_t DU = (int32_t)(cs * kpx * 65536.0f), DV = (int32_t)(sn * kpx * 65536.0f);
+  const bool extrude = RM.extrude;                    // v1.5.8 伪 2.5D：仅原版主题启用
+  const uint16_t wall = RM.wall;
   const bool useBack=rasterBackValid && rasterBackHeader.frame==rasterFrame && rasterBackHeader.mm==(uint16_t)lroundf(rasMpp*1000) && !rasterBackHeader.palette && !rasHasPal && !rasterViceValid;
   const int backU=useBack ? (int)lroundf((rasX0-rasterBackHeader.x0)/rasMpp) : 0;
   const int backV=useBack ? (int)lroundf((rasterBackHeader.y0-rasY0)/rasMpp) : 0;
@@ -33,6 +36,15 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
     float dx = rx * cs + ry * sn, dy = -rx * sn + ry * cs;
     float u = (cx + dx - rasX0) / rasMpp, v = (rasY0 - (cy + dy)) / rasMpp;
     int32_t U = (int32_t)(u * 65536.0f), V = (int32_t)(v * 65536.0f);
+    // 伪 2.5D：同一屏幕 x 上，向上抬 EXTRUDE_H 像素对应的源图采样点。
+    // 用屏幕方向抬升（而非源图方向），旋转地图时建筑仍然朝屏幕上方立起。
+    int32_t Uup = 0, Vup = 0;
+    if (extrude) {
+      float ryUp = (MAP_PY - (y + EXTRUDE_H + 0.5f)) * inv;
+      float dxUp = rx * cs + ryUp * sn, dyUp = -rx * sn + ryUp * cs;
+      Uup = (int32_t)(((cx + dxUp - rasX0) / rasMpp) * 65536.0f);
+      Vup = (int32_t)(((rasY0 - (cy + dyUp)) / rasMpp) * 65536.0f);
+    }
     uint16_t *row = fb+y*LCD_WIDTH;
     int xstep = RM.pix2 ? PIXB : 1;
     if (RM.pix2) { DU *= PIXB; DV *= PIXB; }
@@ -51,6 +63,20 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
         rasterRead(rasterBackBuf,rasterBackHeader,ui+backU,vi+backV,idx);
       }
       uint16_t color=pal[idx];
+      if (extrude) {
+        // 抬升点若是建筑，屋顶画在当前位置；当前点若是建筑而抬升点不是，则是被抬升后留下的墙面。
+        int32_t uui = Uup >> 16, vvi = Vup >> 16;
+        uint8_t up = 0;
+        if ((uint32_t)uui < (uint32_t)rasW && (uint32_t)vvi < (uint32_t)rasH) {
+          uint32_t k2 = ((uint32_t)((vvi >> 4) * rasBW + (uui >> 4)) << 8) | ((vvi & 15) << 4) | (uui & 15);
+          uint8_t b2 = rasterBuf[k2 >> 1];
+          up = (k2 & 1) ? (b2 >> 4) : (b2 & 15);
+        } else if (useBack) {
+          rasterRead(rasterBackBuf, rasterBackHeader, uui + backU, vvi + backV, up);
+        }
+        if (up >= 4 && up <= 7) color = pal[up];
+        else if (idx >= 4 && idx <= 7) color = wall;
+      }
 #if MOTONAV_RASTER_SMOOTHING
       if(smooth)color=rasterSmoothColor(rasterBuf,header,rasterTilesValid?rasterTiles:nullptr,
           smoothBack,rasterBackHeader,pal,U,V,color);
@@ -58,6 +84,7 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
       row[x] = color;
       for (int k = 1; k < xstep && x + k <= xb; k++) row[x + k] = color;
       U += DU; V += DV;
+      if (extrude) { Uup += DU; Vup += DV; }
     }
     if (RM.pix2) { DU /= PIXB; DV /= PIXB; }
   }
@@ -204,6 +231,10 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
     RM.pal[1]=0x8410; // independent monochrome road mask; no building/park/water layer
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
+  // v1.5.8 伪 2.5D：只在「原版」(themeIdx=0) 的普通矢量底图上启用。
+  // 罪恶都市(1)、卫星图、Vice、极简、像素等主题一律保持原样。
+  RM.extrude = themeIdx == 0 && !rasHasPal && !rasterViceValid && !RM.pix2 && styleIdx() != ST_MINIMAL;
+  RM.wall = dim565(RM.pal[4], 24);                    // 抬升后露出的暗色侧面
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
   if (styleIdx() == 1 && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);

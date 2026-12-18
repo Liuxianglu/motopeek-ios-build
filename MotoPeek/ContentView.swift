@@ -13,6 +13,8 @@ struct ContentView: View {
     @State private var showKeySetup = false
     @State private var showWeatherKey = false
     @State private var showScreenSettings = false
+    @State private var showShareImport = false
+    @State private var shareText = ""
 
     private let titles = ["导航", "胎压", "圆屏", "设置"]
     private let icons = ["location.fill", "tire", "circle.circle", "gearshape"]
@@ -32,6 +34,29 @@ struct ContentView: View {
         .sheet(isPresented: $showWeatherKey) { WeatherKeyView() }
         .sheet(isPresented: $showKeySetup) { KeySetupView() }
         .sheet(isPresented: $showScreenSettings) { ScreenSettingsView() }
+        .sheet(isPresented: $showShareImport) {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("把高德 App 里规划好的路线「分享 → 复制链接」，粘到下面。支持驾车、摩托车、骑行路线。")
+                        .font(.subheadline).foregroundColor(.secondary)
+                    TextEditor(text: $shareText)
+                        .frame(minHeight: 100)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.3)))
+                    Button {
+                        let t = shareText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !t.isEmpty else { return }
+                        showShareImport = false
+                        shareText = ""
+                        router.importShare(t)
+                    } label: {
+                        Text("导入路线").frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent).disabled(shareText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Spacer()
+                }.padding()
+                .navigationTitle("导入分享路线")
+                .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("取消") { showShareImport = false } } }
+            }
+        }
         // 点「开始导航 / 模拟导航」跳到与 MotoNav 一致的导航界面
         .fullScreenCover(isPresented: $router.showNaviScreen) { PeekNaviScreen() }
         .onAppear {
@@ -48,12 +73,20 @@ struct ContentView: View {
             if connected { settings.pushAll() }
         }
         .onOpenURL { url in
-            guard url.scheme == "motopeek", url.host == "track",
-                  let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
-            let q = c.queryItems ?? []
-            let t = q.first { $0.name == "title" }?.value ?? ""
-            let a = q.first { $0.name == "artist" }?.value ?? "--"
-            sync.applySharedTrack(title: t, artist: a)
+            if url.scheme == "motopeek", url.host == "track",
+               let c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                let q = c.queryItems ?? []
+                let t = q.first { $0.name == "title" }?.value ?? ""
+                let a = q.first { $0.name == "artist" }?.value ?? "--"
+                sync.applySharedTrack(title: t, artist: a)
+                return
+            }
+            // 高德 App 分享的路线链接：跳到导航页并导入
+            let s = url.absoluteString
+            if AmapShare.looksLikeShare(s) {
+                tab = 0
+                router.importShare(s)
+            }
         }
     }
 
@@ -283,6 +316,10 @@ struct ContentView: View {
                         Text("60 km/h").tag(60); Text("100 km/h").tag(100); Text("120 km/h").tag(120)
                     }.pickerStyle(.segmented)
                     Toggle("不走高速", isOn: $router.avoidHighway)
+                    Divider()
+                    Button { showShareImport = true } label: {
+                        Label("导入高德 App 分享的路线", systemImage: "square.and.arrow.down")
+                    }.font(.subheadline)
                 }
                 .card()
 
@@ -454,8 +491,13 @@ struct ContentView: View {
                     Button {
                         showScreenSettings = true
                     } label: {
-                        HStack { Image(systemName: "gearshape"); Text("圆屏设置") }
-                            .frame(maxWidth: .infinity)
+                        HStack {
+                            Image(systemName: "gearshape")
+                            Text("圆屏设置")
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                        .frame(maxWidth: .infinity)
                     }.buttonStyle(.plain).foregroundColor(.accentColor)
                 }
                 .card()
@@ -516,18 +558,6 @@ struct ContentView: View {
                 if wx.configured {
                     Button("立即刷新天气") { wx.request(force: true) }.buttonStyle(.plain)
                 }
-            }
-            Section("圆屏") {
-                Button {
-                    showScreenSettings = true
-                } label: {
-                    HStack {
-                        Image(systemName: "circle.circle").foregroundColor(.accentColor)
-                        Text("圆屏设置"); Spacer()
-                        Text("\(settings.styleName)").font(.caption).foregroundColor(.secondary)
-                        Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
-                    }
-                }.buttonStyle(.plain)
             }
             Section("关于") {
                 Text("MotoPeek · 圆屏导航副屏").font(.subheadline)

@@ -29,13 +29,14 @@ struct SearchHit: Identifiable {
 }
 
 struct RouteOption: Identifiable {
-    let id: Int                 // 高德路线编号
+    let id: Int                 // 高德路线编号；摩托路线用数组下标 (1000+i) 区分
     let index: Int
     let label: String
     let seconds: Int
     let meters: Int
     let lights: Int             // 红绿灯数（官方方案卡片同款字段）
     let toll: Int               // 收费（分）
+    var isMotor: Bool { id >= 1000 }   // 网页摩托路线（走轨迹播放，非 SDK 算路）
     var minutes: Int { max(1, (seconds + 30) / 60) }
     var distanceText: String { meters < 1000 ? "\(meters) 米" : String(format: "%.1f 公里", Double(meters) / 1000) }
     var detailText: String {
@@ -165,6 +166,20 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var lastLaneMsg = ""
     /// 新旧两种「算路成功」回调可能各来一次，0.5 秒内只处理第一次（同 MotoNav）
     private var lastRouteDoneAt = Date.distantPast
+
+    // MARK: - 网页摩托路线（真·摩托方案，走坐标轨迹播放，绕开 SDK 驾车算路）
+    private var motorRoutes: [MotorRoute] = []     // 网页抓到的摩托方案，与 routeOptions 一一对应
+    private var motorTimer: Timer?                 // 轨迹播放定时器
+    private var motorProgress = 0.0                // 已走米数
+    private var motorStepIndex = 0                 // 当前所在分段
+    private var motorCum: [Double] = []
+    private var motorRoute: MotorRoute?
+    private var motorGeneration = 0                // 代次：停止后迟到的 tick 全部作废
+    private var motorLastTick = Date()
+    private var motorLastDir = ""
+    private var motorRoadSent = ""
+    private var motorFooterSent = ""
+    private var motorArrived = false
 
     override init() {
         amapKey = UserDefaults.standard.string(forKey: "motopeek.amapkey") ?? ""
@@ -321,7 +336,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         UserDefaults.standard.set(recent, forKey: "motopeek.recent")
     }
 
-    // MARK: - 算路（高德驾车，躲避拥堵 + 实时路况；摩托=不走高速）
+    // MARK: - 算路（摩托=高德网页真摩托路线；其它=高德驾车 SDK）
     func plan(_ hit: SearchHit) {
         guard keyReady else { status = "请先填写高德 Key"; return }
         destinationName = hit.name
@@ -329,13 +344,28 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         guard let end = AMapNaviPoint.location(withLatitude: CGFloat(hit.lat), longitude: CGFloat(hit.lng)) else {
             status = "目的地坐标无效"; return
         }
+        // 高德 SDK 的经纬度入参一律是 GCJ-02（火星坐标），CLLocationManager 给的是 WGS-84。
+        // 直接把 WGS-84 当起点喂给高德，车标会偏到几百米外；SDK 实时定位没到时，
+        // 车标就一直停在这个错误起点上，看起来像"定位到别的地方"。
+        var startGCJ = hereGCJ
+        if startGCJ == nil, let fresh = loc.location,
+           fresh.timestamp.timeIntervalSinceNow > -120, fresh.horizontalAccuracy >= 0 {
+            startGCJ = RoutePlanner.wgsToGcj(fresh.coordinate.latitude, fresh.coordinate.longitude)
+        }
+
+        // 摩托车：高德 iOS SDK 没有独立摩托算路接口，用网页 getMotorRoutePlan 拿真摩托路线。
+        // 抓不到（接口失效/需登录/无网）时回退到驾车算路，不让用户卡住。
+        if motorcycle {
+            planMotor(hit: hit, startGCJ: startGCJ, endGCJ: (hit.lat, hit.lng))
+            return
+        }
+
         var wps: [AMapNaviPoint] = []
         for w in waypoints {
             if let p = AMapNaviPoint.location(withLatitude: CGFloat(w.lat), longitude: CGFloat(w.lng)) { wps.append(p) }
         }
         // (多条路线, 躲避拥堵, 不走高速, 避免收费, 大车避开)
-        // 摩托车默认不能上高速；自行车/驾车则用独立的「不走高速」开关。
-        let noHighway = motorcycle || avoidHighway
+        let noHighway = avoidHighway
         let strategy = ConvertDrivingPreferenceToDrivingStrategy(true, true, noHighway, false, false)
         let m = AMapNaviDriveManager.sharedInstance()
         attachNavi()
@@ -347,14 +377,6 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         finishing = false
         cruising = false
         naviDataReceived = false
-        // 高德 SDK 的经纬度入参一律是 GCJ-02（火星坐标），CLLocationManager 给的是 WGS-84。
-        // 直接把 WGS-84 当起点喂给高德，车标会偏到几百米外；SDK 实时定位没到时，
-        // 车标就一直停在这个错误起点上，看起来像"定位到别的地方"。
-        var startGCJ = hereGCJ
-        if startGCJ == nil, let fresh = loc.location,
-           fresh.timestamp.timeIntervalSinceNow > -120, fresh.horizontalAccuracy >= 0 {
-            startGCJ = RoutePlanner.wgsToGcj(fresh.coordinate.latitude, fresh.coordinate.longitude)
-        }
         let ok: Bool
         if let g = startGCJ,
            let start = AMapNaviPoint.location(withLatitude: CGFloat(g.lat), longitude: CGFloat(g.lng)) {
@@ -367,6 +389,267 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         mapCoords = []
         destCoord = nil
         status = ok ? "正在规划高德路线…（含实时路况）" : "规划没能开始，请确认定位权限和 Key"
+    }
+
+    // MARK: - 高德 App 分享路线导入
+    /// 从分享链接/文案还原路线。有坐标的走轨迹播放；只有起终点的按起终点重新算路。
+    func importShare(_ text: String) {
+        status = "正在解析高德分享链接…"
+        Task { [weak self] in
+            let route = await AmapShare.resolve(text)
+            await MainActor.run {
+                guard let self = self else { return }
+                guard let r = route else {
+                    self.status = "分享链接解析失败：请确认是高德路线分享，或链接未过期"
+                    return
+                }
+                self.stopMotorPlayback()
+                if r.points.count >= 2 {
+                    // 有真实坐标：包装成 MotorRoute 走轨迹播放，完整保留原分享路线
+                    var pts = r.points.map { MotorPoint(lat: $0.lat, lng: $0.lng) }
+                    var cum = [Double](repeating: 0, count: pts.count)
+                    for i in 1..<pts.count { cum[i] = cum[i-1] + MotorRoutes.distM(pts[i-1], pts[i]) }
+                    let mr = MotorRoute(points: pts, steps: [MotorStep(instruction: "沿分享路线前进", action: "S", distance: r.distance, duration: r.timeS, end: pts.count-1)],
+                                        distance: r.distance, duration: r.timeS, lights: r.lights,
+                                        startName: r.startName, endName: r.endName,
+                                        start: MotorPoint(lat: r.startLat, lng: r.startLng, name: r.startName),
+                                        end: MotorPoint(lat: r.endLat, lng: r.endLng, name: r.endName), cum: cum)
+                    self.motorRoutes = [mr]
+                    self.routeOptions = [RouteOption(id: 1000, index: 1, label: "高德分享 · \(r.kind)",
+                                                     seconds: r.timeS, meters: r.distance, lights: r.lights, toll: 0)]
+                    self.selectedRouteIndex = 0
+                    self.destinationName = r.endName
+                    self.routeCoords = mr.coords
+                    self.mapCoords = self.routeCoords
+                    self.destCoord = self.routeCoords.last
+                    self.activeRouteKey = "share-\(mr.id.uuidString)"
+                    _ = MapFeeder.shared.onRoute(key: self.activeRouteKey, coords: self.routeCoords)
+                    self.status = "已导入高德分享路线（\(r.kind)，\(r.distance/1000)km），点开始导航"
+                } else {
+                    // 只有起终点：按起终点重新算路（摩托走网页，其它走 SDK）
+                    let hit = SearchHit(name: r.endName, address: "", lat: r.endLat, lng: r.endLng)
+                    self.destinationName = r.endName
+                    self.plan(hit)
+                    self.status = "已读取分享起终点，正在重新规划路线…"
+                }
+            }
+        }
+    }
+
+    // MARK: - 网页摩托路线：算路 + 轨迹播放
+    /// 抓高德网页摩托路线（真摩托，能避禁摩区）。起点用定位，无定位时高德网页会按 IP 大致定位。
+    private func planMotor(hit: SearchHit, startGCJ: (lat: Double, lng: Double)?, endGCJ: (lat: Double, lng: Double)) {
+        planGeneration += 1
+        let gen = planGeneration
+        stopMotorPlayback()               // 清掉上一程摩托播放
+        naviGeneration += 1
+        naviCb.generation = naviGeneration
+        routeOptions = []
+        motorRoutes = []
+        mapCoords = []
+        destCoord = nil
+        selectedRouteIndex = 0
+        status = "正在规划摩托车路线…"
+        let start = MotorPoint(lat: startGCJ?.lat ?? endGCJ.lat, lng: startGCJ?.lng ?? endGCJ.lng,
+                               name: "当前位置")
+        let end = MotorPoint(lat: endGCJ.lat, lng: endGCJ.lng, name: hit.name)
+        let vias = waypoints.map { MotorPoint(lat: $0.lat, lng: $0.lng, name: $0.name) }
+        Task { [weak self] in
+            let routes: [MotorRoute]
+            do {
+                routes = try await MotorRoutes.load(start: start, end: end, vias: vias)
+            } catch {
+                await MainActor.run {
+                    guard let self = self, self.planGeneration == gen else { return }
+                    // 网页接口不可用 → 回退到驾车算路（保持可用，不让用户卡住）
+                    self.status = "摩托路线暂不可用（\(error.localizedDescription)），已改用驾车路线"
+                    self.planFallbackDrive(hit: hit, startGCJ: startGCJ)
+                }
+                return
+            }
+            await MainActor.run {
+                guard let self = self, self.planGeneration == gen else { return }
+                let top = Array(routes.prefix(3))
+                guard !top.isEmpty else {
+                    self.status = "高德没返回摩托路线，请换个目的地"
+                    return
+                }
+                self.motorRoutes = top
+                self.routeOptions = top.enumerated().map { i, r in
+                    RouteOption(id: 1000 + i, index: i + 1,
+                                label: i == 0 ? "推荐" : "方案\(i + 1)",
+                                seconds: r.duration, meters: r.distance, lights: r.lights, toll: 0)
+                }
+                self.status = "找到 \(top.count) 条摩托车路线（含禁摩区规避），点一条开始"
+                if let coords = top[0].coords { self.mapCoords = coords; self.destCoord = coords.last }
+            }
+        }
+    }
+
+    /// 摩托网页接口失败时的驾车算路兜底（复用原 SDK 逻辑）
+    private func planFallbackDrive(hit: SearchHit, startGCJ: (lat: Double, lng: Double)?) {
+        guard let end = AMapNaviPoint.location(withLatitude: CGFloat(hit.lat), longitude: CGFloat(hit.lng)) else { return }
+        var wps: [AMapNaviPoint] = []
+        for w in waypoints {
+            if let p = AMapNaviPoint.location(withLatitude: CGFloat(w.lat), longitude: CGFloat(w.lng)) { wps.append(p) }
+        }
+        let strategy = ConvertDrivingPreferenceToDrivingStrategy(true, true, avoidHighway, false, false)
+        let m = AMapNaviDriveManager.sharedInstance()
+        attachNavi()
+        finishing = true; m.stopNavi(); finishing = false
+        cruising = false; naviDataReceived = false
+        let ok: Bool
+        if let g = startGCJ, let start = AMapNaviPoint.location(withLatitude: CGFloat(g.lat), longitude: CGFloat(g.lng)) {
+            ok = m.calculateDriveRoute(withStart: [start], end: [end], wayPoints: wps, drivingStrategy: strategy)
+        } else {
+            ok = m.calculateDriveRoute(withEnd: [end], wayPoints: wps, drivingStrategy: strategy)
+        }
+        status = ok ? "正在规划驾车路线…（含实时路况）" : "规划没能开始，请确认定位权限和 Key"
+    }
+
+    /// 摩托路线按坐标播放：仿官方 WebMotorSession.render，复用 MapFeeder/BleLink 发圆屏协议。
+    private func startMotorPlayback(simulate: Bool) {
+        guard routeOptions.indices.contains(selectedRouteIndex),
+              motorRoutes.indices.contains(selectedRouteIndex) else { return }
+        let route = motorRoutes[selectedRouteIndex]
+        guard route.points.count >= 2 else { status = "摩托路线坐标不足"; return }
+        stopMotorPlayback()
+        motorGeneration += 1
+        let gen = motorGeneration
+        motorRoute = route
+        motorCum = route.cum
+        motorProgress = 0
+        motorStepIndex = 0
+        motorArrived = false
+        motorLastTick = Date()
+        motorLastDir = ""; motorRoadSent = ""; motorFooterSent = ""
+        simulating = simulate
+        navigating = true
+        showArrived = false
+        showNaviScreen = true
+        naviDataReceived = true
+        naviInfoReceived = true
+        naviRemainLights = route.lights
+        naviRemainMeters = route.distance
+        naviRemainSeconds = route.duration
+        let total = route.duration
+        let hh = (total / 3600) % 24, mm = (total / 60) % 60
+        naviETA = String(format: "%02d:%02d", hh, mm)
+        UIApplication.shared.isIdleTimerDisabled = true
+        ble.send("C")
+        MapFeeder.shared.primeFrame(lat: route.points[0].lat, lng: route.points[0].lng)
+        _ = MapFeeder.shared.onRoute(key: "motor-\(route.id.uuidString)", coords: route.coords)
+        MapFeeder.shared.start()
+        motorRender(route: route, at: 0)
+        let interval = 0.25
+        motorTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self = self, self.motorGeneration == gen, self.navigating, !self.simulationPaused else { return }
+            let now = Date()
+            let dt = min(2.0, max(0, now.timeIntervalSince(self.motorLastTick)))
+            self.motorLastTick = now
+            let speed = Double(self.simSpeed) / 3.6
+            self.motorProgress = min(route.totalMeters, self.motorProgress + speed * dt)
+            self.motorRender(route: route, at: self.motorProgress)
+            if self.motorProgress >= route.totalMeters - 1 {
+                self.motorFinish()
+            }
+        }
+    }
+
+    /// 摩托播放每帧：算位置/朝向/转向距离，发与驾车 SDK 相同的圆屏协议。
+    private func motorRender(route: MotorRoute, at distance: Double) {
+        let cum = route.cum
+        guard cum.count == route.points.count, route.points.count >= 2 else { return }
+        // 二分定位当前点
+        var lo = 1, hi = cum.count - 1
+        while lo < hi { let mid = (lo + hi) / 2; if cum[mid] < distance { lo = mid + 1 } else { hi = mid } }
+        let i = lo
+        let p = route.points[i]
+        // 朝向：取前方 20 米的方位角
+        let aheadIdx = min(cum.count - 1, i + 3)
+        let a = route.points[aheadIdx]
+        let heading = atan2((a.lng - p.lng) * cos(p.lat * .pi / 180), a.lat - p.lat) * 180 / .pi
+        let kmh = simulationPaused ? 0 : simSpeed
+        naviSpeedKmh = kmh
+        myCoord = CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng)
+        MapFeeder.shared.onLocation(lat: p.lat, lng: p.lng, bearing: heading, kmh: kmh)
+
+        // 当前分段与转向距离
+        while motorStepIndex < route.steps.count - 1, distance + 2 >= cum[min(route.steps[motorStepIndex].end, cum.count - 1)] {
+            motorStepIndex += 1
+        }
+        let step = route.steps[motorStepIndex]
+        let stepEnd = cum[min(step.end, cum.count - 1)]
+        let stepStart = cum[max(0, motorStepIndex > 0 ? route.steps[motorStepIndex - 1].end : 0)]
+        let frac = min(1, max(0, (stepEnd - distance) / max(1, stepEnd - stepStart)))
+        let dist = step.distance > 0 ? Int((Double(step.distance) * frac).rounded()) : max(0, Int(stepEnd - distance))
+        let remain = max(0, Int(route.totalMeters - distance))
+        let remainSec = Int(Double(route.duration) * Double(remain) / max(1, route.distance))
+
+        // 转向方向串：action 映射成圆屏方向码
+        let dir = Self.motorDirCode(step.action)
+        naviTurnDir = dir
+        naviTurnMeters = dist
+        naviInstruction = step.instruction.isEmpty ? "沿当前道路行驶" : step.instruction
+        naviRemainMeters = remain
+        naviRemainSeconds = remainSec
+        let ef = DateFormatter(); ef.dateFormat = "HH:mm"
+        naviETA = ef.string(from: Date().addingTimeInterval(Double(remainSec)))
+        remainText = "剩余 \(remain >= 1000 ? String(format: "%.1fkm", Double(remain)/1000) : "\(remain)m")"
+
+        let hm = ef.string(from: Date().addingTimeInterval(Double(remainSec))).split(separator: ":").map { Int($0) ?? 0 }
+        let hhmm = (hm.count >= 2 ? hm[0] * 100 + hm[1] : 0)
+        ble.send("#v,\(kmh)")
+        let guide = "\(dir),\(dist)"
+        if guide != motorLastDir { motorLastDir = guide; ble.send(guide) }
+        let trip = "#e,\(remain),\(hhmm),\(route.lights)"
+        if trip != lastTrip { lastTrip = trip; ble.send(trip) }
+        if naviInstruction != motorRoadSent {
+            motorRoadSent = naviInstruction
+            if let img = TextImage.render(String(naviInstruction.prefix(160)), maxW: 290, size: 26, minSize: 18) {
+                ble.sendImage(slot: 0, w: img.w, h: img.h, data: img.data)
+            }
+        }
+        let footer = String(format: "%@ · %02d:%02d到达 · %d个红绿灯",
+                            remain >= 1000 ? String(format: "%.1fkm", Double(remain)/1000) : "\(remain)m",
+                            hhmm / 100, hhmm % 100, route.lights)
+        if footer != motorFooterSent {
+            motorFooterSent = footer
+            if let img = TextImage.render(footer, maxW: 240, size: 19, minSize: 15) {
+                ble.sendImage(slot: 1, w: img.w, h: img.h, data: img.data)
+            }
+        }
+    }
+
+    /// 高德转向 action → 圆屏方向码（与 SDK pushGuidance 同一套）
+    private static func motorDirCode(_ action: String) -> String {
+        if action.contains("掉头") { return "T" }
+        if action.contains("右") { return "R" }
+        if action.contains("左") { return "L" }
+        return "S"
+    }
+
+    private func motorFinish() {
+        motorArrived = true
+        stopMotorPlayback()
+        ble.send("A,0")
+        showArrived = true
+        status = "已到达目的地（摩托路线）"
+        let gen = motorGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self = self, self.motorGeneration == gen else { return }
+            self.ble.send("C")
+            self.showNaviScreen = false
+            self.showArrived = false
+        }
+    }
+
+    private func stopMotorPlayback() {
+        motorTimer?.invalidate(); motorTimer = nil
+        motorGeneration += 1
+        if motorRoute != nil { UIApplication.shared.isIdleTimerDisabled = false }
+        motorRoute = nil
+        motorCum = []
     }
 
     /// 算路成功回调 → 提取最多 3 条方案
@@ -414,6 +697,17 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     func selectRoute(_ i: Int) {
         guard routeOptions.indices.contains(i) else { return }
         selectedRouteIndex = i
+        // 摩托路线：坐标来自网页，不走 SDK 选路；直接更新内嵌地图与圆屏预览。
+        if routeOptions[i].isMotor, motorRoutes.indices.contains(i) {
+            let r = motorRoutes[i]
+            routeCoords = r.coords
+            mapCoords = routeCoords
+            destCoord = routeCoords.last
+            steps = r.steps.prefix(6).map { $0.instruction.isEmpty ? $0.action : $0.instruction }
+            activeRouteKey = "motor-\(r.id.uuidString)"
+            _ = MapFeeder.shared.onRoute(key: activeRouteKey, coords: routeCoords)
+            return
+        }
         let m = AMapNaviDriveManager.sharedInstance()
         _ = m.selectNaviRoute(withRouteID: routeOptions[i].id)
         if let r = m.naviRoute {
@@ -437,11 +731,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     func startSimulation() {
         guard keyReady else { status = "请先填写高德 Key"; return }
         guard !routeOptions.isEmpty else { status = "请先搜索目的地并选一条路线"; return }
+        if routeOptions[selectedRouteIndex].isMotor { startMotorPlayback(simulate: true); return }
         startNavi(emulate: true)
     }
     func startRealNavigation() {
         guard keyReady else { status = "请先填写高德 Key"; return }
         guard !routeOptions.isEmpty else { status = "请先搜索目的地并选一条路线"; return }
+        if routeOptions[selectedRouteIndex].isMotor { startMotorPlayback(simulate: false); return }
         startNavi(emulate: false)
     }
 
@@ -551,13 +847,16 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     func stopSimulation() { finish("模拟已停止") }
 
     func end() {
+        let wasMotor = motorRoute != nil
+        stopMotorPlayback()
         finish("导航已结束")
         ble.send("#z,0")
         MapFeeder.shared.clearRoute()
         MapFeeder.shared.stop()
         mapCoords = []; routeCoords = []; destCoord = nil
-        routeOptions = []; steps = []
+        routeOptions = []; motorRoutes = []; steps = []
         selectedRouteIndex = 0
+        if wasMotor { ble.send("C") }
     }
 
     /// SDK 到达/模拟结束回调入口：generation 必须等于当前这一程，
@@ -571,6 +870,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     fileprivate func finish(_ msg: String) {
         guard !finishing else { return }
+        if motorRoute != nil { stopMotorPlayback() }   // 摩托轨迹播放也要停
         finishing = true
         simulating = false
         navigating = false
@@ -614,6 +914,10 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     func toggleSimulationPause() {
         guard navigating, simulating else { return }
         simulationPaused.toggle()
+        if motorRoute != nil {                 // 摩托轨迹播放：暂停只是停推进，Timer 里已判断
+            motorLastTick = Date()
+            return
+        }
         if simulationPaused {
             speedMps = 0                       // 暂停期间不再按车速往前推算距离
             AMapNaviDriveManager.sharedInstance().pauseNavi()
@@ -623,6 +927,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         guard navigating, simulating else { return }
         let speeds = [60, 100, 120]
         simSpeed = speeds[((speeds.firstIndex(of: simSpeed) ?? -1) + 1 + speeds.count) % speeds.count]
+        if motorRoute != nil { return }         // 摩托播放 speed 从 simSpeed 读，无需 SDK
         AMapNaviDriveManager.sharedInstance().setEmulatorNaviSpeed(Int32(simSpeed))
     }
     /// 高德推送的导航语音（sound 回调），静音时只丢弃不播
