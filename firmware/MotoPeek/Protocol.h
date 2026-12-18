@@ -28,6 +28,12 @@ void navMapSetTheme(int t);
 void navMapSetClean(bool on);
 void navMapSetNight(bool on);
 void navMapSetMapOn(bool on);
+void navMapClearTraffic();
+void navMapAddTraffic(int32_t a, int32_t b, uint8_t s);
+void navMapSetReroute(bool on);
+void navMapSetFaster(int minutes);
+void navMapSetGpsWeak(bool on);
+void navMapSetTrail(int mode);
 void navMapBitmap(const uint8_t *d, size_t n);
 void navMapBulk(const uint8_t *d, size_t n);
 
@@ -334,6 +340,32 @@ static void handleCommand(const char *line) {
   if (!strcmp(f[0], "#SL") && n >= 2) { nav.limit = atoi(f[1]); nav.dirty = true; return; }
   if (!strcmp(f[0], "#v")  && n >= 2) { int v = constrain(atoi(f[1]), -1, 300); navMapSetSpeed(v); nav.speed = v; nav.dirty = true; return; }
   if (!strcmp(f[0], "#NC") && n >= 2) { nav.camDist = atoi(f[1]); nav.dirty = true; return; }
+  // ---- v5.0 路况着色 ----
+  // "#u,起米,止米,状态[,起米,止米,状态...]"；状态 2 缓行 3 拥堵 4 严重拥堵。
+  // 空包（只有 "#u" 或 "#u,"）表示清空，应对偏航/换路线后路况失效。
+  if (!strcmp(f[0], "#u")) {
+    navMapClearTraffic();
+    for (int i = 1; i + 2 < n; i += 3) {
+      navMapAddTraffic(atoi(f[i]), atoi(f[i + 1]), (uint8_t)atoi(f[i + 2]));
+    }
+    nav.dirty = true; app.dirty = true; return;
+  }
+  // 重新规划中："#y,1/0"（0 可提前收起提示条）
+  if (!strcmp(f[0], "#y") && n >= 2) {
+    navMapSetReroute(atoi(f[1]) != 0); nav.dirty = true; app.dirty = true; return;
+  }
+  // 更快路线："#h,省几分钟" 或 "#h"（不带分钟数）
+  if (!strcmp(f[0], "#h")) {
+    navMapSetFaster(n >= 2 ? atoi(f[1]) : 0); nav.dirty = true; app.dirty = true; return;
+  }
+  // GPS 信号弱："#x,1/0"
+  if (!strcmp(f[0], "#x") && n >= 2) {
+    navMapSetGpsWeak(atoi(f[1]) != 0); nav.dirty = true; app.dirty = true; return;
+  }
+  // 走过的路线模式："#r,1/2"（1 变灰 2 擦除）
+  if (!strcmp(f[0], "#r") && n >= 2) {
+    navMapSetTrail(atoi(f[1])); nav.dirty = true; app.dirty = true; return;
+  }
   if (!strcmp(f[0], "#B") && n >= 2) {
     app.brightness = constrain(atoi(f[1]), 20, 255);
     panel->setBrightness(app.brightness); return;

@@ -65,6 +65,7 @@ void navMapReset() {
   speedKmh = -1; speedAt = 0; hasCam = false; camLimit = camDist = 0; laneN = 0;
   tripOn = false; tripRemainM = tripEta = tripLights = 0; lightDist = -1;
   progReset(); ringActive = false; ringShown = 0; ringDir = "";
+  trafN = 0; rerouteAt = 0; fasterAt = 0; fasterMin = 0; gpsWeak = false;   // 清掉路况/提示条，避免残留到下一段行程
   cancelPendingRaster();
   rasterBackValid = false;
   mapValid = false; rasterValid = false;
@@ -135,3 +136,20 @@ void navMapSetLead(int ms) { leadMs = constrain(ms, 0, 800); navDirty = true; }
 void navMapSetClean(bool on) { cleanOn = on; navDirty = true; }
 void navMapSetMapOn(bool on) { mapOn = on; navDirty = true; }
 void navMapSetNight(bool on) { nightOn = on; navDirty = true; }
+
+// ---- v5.0 路况着色 / 提示条 ----
+// 渲染端（NavigationMarkers::drawTraffic / drawNavHints、MapFrame、RouteRenderer）
+// 早已写好，这里补上"手机命令 → 状态"的桥接，让这些画面真正能被驱动。
+void navMapClearTraffic() { trafN = 0; navDirty = true; }
+void navMapAddTraffic(int32_t a, int32_t b, uint8_t s) {
+  if (trafN >= TRAF_MAX || b <= a) return;
+  trafA[trafN] = constrain(a, 0, 1000000);
+  trafB[trafN] = constrain(b, 0, 1000000);
+  trafS[trafN] = constrain(s, 2, 4);   // 2 缓行 3 拥堵 4 严重拥堵
+  trafN++;
+  navDirty = true;
+}
+void navMapSetReroute(bool on) { rerouteAt = on ? millis() : 0; navDirty = true; }
+void navMapSetFaster(int minutes) { fasterAt = millis(); fasterMin = constrain(minutes, 0, 255); navDirty = true; }
+void navMapSetGpsWeak(bool on) { gpsWeak = on; navDirty = true; }
+void navMapSetTrail(int mode) { trailMode = constrain(mode, 1, 2); navDirty = true; }   // 1 变灰 2 擦除
