@@ -405,8 +405,15 @@ struct PeekMotorMapView: UIViewRepresentable {
     func updateUIView(_ m: MAMapView, context: Context) {
         let c = context.coordinator
         let coords = router.mapCoords
-        let key = coords.map { "\($0.latitude),\($0.longitude)" }.joined(separator: ",")
-            + "|\(router.destCoord.map { "\($0.latitude),\($0.longitude)" } ?? "")"
+        // 关键：不能用整条路线拼字符串当 key —— 摩托路线几千个点，每帧拼一次会卡死主线程，
+        // 连带 BLE 的 #p 位姿发不出去，圆屏车标也跟着几秒才动一下（两端同时卡的根因）。
+        // 用点数和首尾点做指纹即可：路线变化必定改变点数或端点。
+        let key: String
+        if coords.count >= 2, let first = coords.first, let last = coords.last {
+            key = "\(coords.count)|\(first.latitude),\(first.longitude)|\(last.latitude),\(last.longitude)"
+        } else {
+            key = "\(coords.count)|empty"
+        }
         if c.routeKey != key {
             c.routeKey = key
             if let old = m.overlays { m.removeOverlays(old) }
@@ -431,12 +438,18 @@ struct PeekMotorMapView: UIViewRepresentable {
             }
         }
         if let pos = router.myCoord {
-            if c.carAdded { m.removeAnnotation(c.car) }
-            c.car.coordinate = pos
-            c.car.title = "当前位置"
-            m.addAnnotation(c.car)
-            c.carAdded = true
-            m.setCenter(pos, animated: false)
+            if c.carAdded {
+                // 车标已存在：只改坐标并对同一 annotation 重新 addAnnotation 刷新位置。
+                // 高德识别为同一对象，复用已有 view，不重建、不 setCenter，开销很小。
+                c.car.coordinate = pos
+                m.addAnnotation(c.car)
+            } else {
+                c.car.coordinate = pos
+                c.car.title = "当前位置"
+                m.addAnnotation(c.car)
+                c.carAdded = true
+                m.setCenter(pos, animated: false)   // 只在首次添加时居中一次
+            }
         }
         c.heading = heading
         c.carView?.transform = CGAffineTransform(rotationAngle: CGFloat(heading * .pi / 180))

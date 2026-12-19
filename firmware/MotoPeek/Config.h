@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FW_NAME "MotoPeek"
-#define FW_VERSION "v1.5.9"
+#define FW_VERSION "v1.5.10"
 
 // ---- 微雪 ESP32-S3-Touch-AMOLED-1.75C 硬件引脚 ----
 #define LCD_SDIO0 4

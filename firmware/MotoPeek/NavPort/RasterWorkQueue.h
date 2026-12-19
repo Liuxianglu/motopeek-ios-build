@@ -72,7 +72,7 @@ void pollRasterWork() {
       rasterWorkCancel(pendingRasterWork);
       return;
     }
-  } while((uint32_t)(micros()-started)<16000);
+  } while((uint32_t)(micros()-started)<6000);   // 每帧解码预算 16ms→6ms，给渲染留出时间，避免导航画面卡顿
   const uint32_t elapsed=micros()-started;
   rasterProcessingUs+=elapsed;if(elapsed>rasterMaxSliceUs)rasterMaxSliceUs=elapsed;
 }

@@ -49,6 +49,10 @@ struct RouteOption: Identifiable {
 
 final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate {
     static let shared = RoutePlanner()
+    /// 复用的 ETA 格式化器：模拟导航每帧都要算到达时间，避免反复 new DateFormatter。
+    private static let hhmmFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
+    }()
     private let ble = BleLink.shared
     private let loc = CLLocationManager()
     private var here: CLLocation?
@@ -657,8 +661,10 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         naviInstruction = step.instruction.isEmpty ? "沿当前道路行驶" : step.instruction
         naviRemainMeters = remain
         naviRemainSeconds = remainSec
-        let ef = DateFormatter(); ef.dateFormat = "HH:mm"
-        naviETA = ef.string(from: Date().addingTimeInterval(Double(remainSec)))
+        // DateFormatter 每帧新建很贵；全局缓存一个（HH:mm），避免模拟导航时反复分配。
+        let ef = Self.hhmmFormatter
+        let now = Date()
+        naviETA = ef.string(from: now.addingTimeInterval(Double(remainSec)))
         let remainLabel: String
         if remain >= 1000 {
             remainLabel = String(format: "%.1fkm", Double(remain) / 1000.0)
@@ -667,7 +673,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         }
         remainText = "剩余 \(remainLabel)"
 
-        let etaDate = Date().addingTimeInterval(Double(remainSec))
+        let etaDate = now.addingTimeInterval(Double(remainSec))
         let etaText = ef.string(from: etaDate)
         let hm = etaText.split(separator: ":").map { Int($0) ?? 0 }
         var hhmm = 0
