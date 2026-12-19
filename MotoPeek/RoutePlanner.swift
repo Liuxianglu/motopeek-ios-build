@@ -396,9 +396,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     func importShare(_ text: String) {
         status = "正在解析高德分享链接…"
         Task { [weak self] in
+            guard let self = self else { return }
             let route = await AmapShare.resolve(text)
             await MainActor.run {
-                guard let self = self else { return }
                 guard let r = route else {
                     self.status = "分享链接解析失败：请确认是高德路线分享，或链接未过期"
                     return
@@ -455,12 +455,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let end = MotorPoint(lat: endGCJ.lat, lng: endGCJ.lng, name: hit.name)
         let vias = waypoints.map { MotorPoint(lat: $0.lat, lng: $0.lng, name: $0.name) }
         Task { [weak self] in
+            guard let self = self else { return }
             let routes: [MotorRoute]
             do {
                 routes = try await MotorRoutes.load(start: start, end: end, vias: vias)
             } catch {
                 await MainActor.run {
-                    guard let self = self, self.planGeneration == gen else { return }
+                    guard self.planGeneration == gen else { return }
                     // 网页接口不可用 → 回退到驾车算路（保持可用，不让用户卡住）
                     self.status = "摩托路线暂不可用（\(error.localizedDescription)），已改用驾车路线"
                     self.planFallbackDrive(hit: hit, startGCJ: startGCJ)
@@ -468,7 +469,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                 return
             }
             await MainActor.run {
-                guard let self = self, self.planGeneration == gen else { return }
+                guard self.planGeneration == gen else { return }
                 let top = Array(routes.prefix(3))
                 guard !top.isEmpty else {
                     self.status = "高德没返回摩托路线，请换个目的地"
@@ -570,7 +571,12 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         // 朝向：取前方 20 米的方位角
         let aheadIdx = min(cum.count - 1, i + 3)
         let a = route.points[aheadIdx]
-        let heading = atan2((a.lng - p.lng) * cos(p.lat * .pi / 180), a.lat - p.lat) * 180 / .pi
+        let dLng = a.lng - p.lng
+        let dLat = a.lat - p.lat
+        let latRad = p.lat * .pi / 180
+        let eastWest = dLng * cos(latRad)
+        let headingRad = atan2(eastWest, dLat)
+        let heading = headingRad * 180 / .pi
         let kmh = simulationPaused ? 0 : simSpeed
         naviSpeedKmh = kmh
         myCoord = CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng)
@@ -581,12 +587,24 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             motorStepIndex += 1
         }
         let step = route.steps[motorStepIndex]
-        let stepEnd = cum[min(step.end, cum.count - 1)]
-        let stepStart = cum[max(0, motorStepIndex > 0 ? route.steps[motorStepIndex - 1].end : 0)]
-        let frac = min(1, max(0, (stepEnd - distance) / max(1, stepEnd - stepStart)))
-        let dist = step.distance > 0 ? Int((Double(step.distance) * frac).rounded()) : max(0, Int(stepEnd - distance))
-        let remain = max(0, Int(route.totalMeters - distance))
-        let remainSec = Int(Double(route.duration) * Double(remain) / max(1, route.distance))
+        let endIdx = min(step.end, cum.count - 1)
+        let stepEnd = cum[endIdx]
+        let prevEndIdx = motorStepIndex > 0 ? route.steps[motorStepIndex - 1].end : 0
+        let stepStart = cum[max(0, prevEndIdx)]
+        let span = max(1, stepEnd - stepStart)
+        let fracRaw = (stepEnd - distance) / span
+        let frac = min(1.0, max(0.0, fracRaw))
+        let dist: Int
+        if step.distance > 0 {
+            dist = Int((Double(step.distance) * frac).rounded())
+        } else {
+            dist = max(0, Int(stepEnd - distance))
+        }
+        let remainRaw = route.totalMeters - distance
+        let remain = max(0, Int(remainRaw))
+        let denom = max(1, route.distance)
+        let remainRatio = Double(remain) / Double(denom)
+        let remainSec = Int(Double(route.duration) * remainRatio)
 
         // 转向方向串：action 映射成圆屏方向码
         let dir = Self.motorDirCode(step.action)
@@ -597,10 +615,19 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         naviRemainSeconds = remainSec
         let ef = DateFormatter(); ef.dateFormat = "HH:mm"
         naviETA = ef.string(from: Date().addingTimeInterval(Double(remainSec)))
-        remainText = "剩余 \(remain >= 1000 ? String(format: "%.1fkm", Double(remain)/1000) : "\(remain)m")"
+        let remainLabel: String
+        if remain >= 1000 {
+            remainLabel = String(format: "%.1fkm", Double(remain) / 1000.0)
+        } else {
+            remainLabel = "\(remain)m"
+        }
+        remainText = "剩余 \(remainLabel)"
 
-        let hm = ef.string(from: Date().addingTimeInterval(Double(remainSec))).split(separator: ":").map { Int($0) ?? 0 }
-        let hhmm = (hm.count >= 2 ? hm[0] * 100 + hm[1] : 0)
+        let etaDate = Date().addingTimeInterval(Double(remainSec))
+        let etaText = ef.string(from: etaDate)
+        let hm = etaText.split(separator: ":").map { Int($0) ?? 0 }
+        var hhmm = 0
+        if hm.count >= 2 { hhmm = hm[0] * 100 + hm[1] }
         ble.send("#v,\(kmh)")
         let guide = "\(dir),\(dist)"
         if guide != motorLastDir { motorLastDir = guide; ble.send(guide) }
@@ -613,8 +640,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             }
         }
         let footer = String(format: "%@ · %02d:%02d到达 · %d个红绿灯",
-                            remain >= 1000 ? String(format: "%.1fkm", Double(remain)/1000) : "\(remain)m",
-                            hhmm / 100, hhmm % 100, route.lights)
+                            remainLabel, hhmm / 100, hhmm % 100, route.lights)
         if footer != motorFooterSent {
             motorFooterSent = footer
             if let img = TextImage.render(footer, maxW: 240, size: 19, minSize: 15) {
