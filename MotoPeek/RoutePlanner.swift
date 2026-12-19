@@ -149,6 +149,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var baseDist = 0
     private var baseAt = Date()
     private var speedMps = 0.0
+    /// 位姿推算锚点：高德 onNaviLocation 约每 3 秒才来一次（截图抢占所致），
+    /// 两次回调之间由 tickFn 按速度/航向线性外推，圆屏 #p 每 0.4 秒平滑推进；
+    /// 新回调到来即重置锚点，避免长弯道累积漂移。
+    private var poseAnchor: CLLocationCoordinate2D?
+    private var poseAnchorAt = Date.distantPast
+    private var poseAnchorHeading = 0.0
+    private var poseAnchorKmh = 0
     private var finishing = false
     /// 每次 startNavi 递增，用于丢弃上一程迟到的结束回调（stopNavi 可能异步触发）
     private var naviGeneration = 0
@@ -943,7 +950,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         ble.send("S,999")                     // 直行、离路口很远：切圆屏进导航页但不触发橙环
         status = pending.emulate ? "模拟导航中 · \(simSpeed) km/h（跑完整路线）" : "导航中（高德实时路况）"
         tick?.invalidate()
-        tick = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.tickFn() }
+        // 0.25s 一帧：位姿推算/圆屏 #p 更平滑，减少车标"几秒跳一下"的顿挫。
+        tick = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.tickFn() }
     }
 
     /// 两次 SDK 回调之间按车速推算剩余距离，圆屏数字更顺
@@ -962,6 +970,24 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         if el < 1.2 {
             pushGuidance(dist: max(0, Int(Double(baseDist) - speedMps * el)))
         }
+        // 圆屏位姿高频推算：高德 onNaviLocation 约 3 秒才回调一次，单靠它推 #p
+        // 会让圆屏车标 3 秒跳一下。这里在两次回调之间按速度/航向外推，0.25 秒一帧。
+        guard let anchor = poseAnchor else { return }
+        let since = Date().timeIntervalSince(poseAnchorAt)
+        // 超过 4 秒没收到真实回调（高德卡住/后台），不再无限外推，等回调复位。
+        guard since > 0, since < 4 else { return }
+        // 模拟导航用设定车速（比 3 秒旧回调更准），真导航用高德实测速度。
+        let moveMps = simulating ? Double(simSpeed) / 3.6 : speedMps
+        let traveled = moveMps * since
+        let h = poseAnchorHeading * .pi / 180
+        let dLat = cos(h) * traveled / 111320.0
+        let dLng = sin(h) * traveled / (111320.0 * max(0.2, cos(anchor.latitude * .pi / 180)))
+        let estLat = anchor.latitude + dLat
+        let estLng = anchor.longitude + dLng
+        // 推算位置只更新地图/圆屏显示，不覆盖 myCoord 的真实定位语义。
+        let shownKmh = simulating ? simSpeed : poseAnchorKmh
+        MapFeeder.shared.onLocation(lat: estLat, lng: estLng,
+                                    bearing: poseAnchorHeading, kmh: shownKmh)
     }
 
     // MARK: - 巡航（地图 + 车速，无路线）
@@ -1150,7 +1176,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         naviRemainMeters = remain
         naviRemainSeconds = remainSeconds
         naviRemainLights = max(0, Int(n.routeRemainTrafficLightCount))
-        let ef = DateFormatter(); ef.dateFormat = "HH:mm"
+        let ef = Self.hhmmFormatter
         naviETA = ef.string(from: Date().addingTimeInterval(Double(remainSeconds)))
         // 路线变化（偏航重算 / 换方案）时重发 type=2 折线
         let m = AMapNaviDriveManager.sharedInstance()
@@ -1184,6 +1210,11 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         if let c = l.coordinate {
             let car = CLLocationCoordinate2D(latitude: Double(c.latitude), longitude: Double(c.longitude))
             myCoord = car
+            // 重置推算锚点：以高德吸附到路线的真实位置为准，纠正两次回调间的外推漂移。
+            poseAnchor = car
+            poseAnchorAt = Date()
+            poseAnchorHeading = Double(l.heading)
+            poseAnchorKmh = kmh
             MapFeeder.shared.onLocation(lat: car.latitude, lng: car.longitude,
                                         bearing: Double(l.heading), kmh: kmh)
         }

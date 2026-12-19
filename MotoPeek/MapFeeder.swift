@@ -161,7 +161,11 @@ final class MapFeeder: ObservableObject {
         workToken.cancel()
         workToken = token
         let style = ScreenSettings.shared.navTheme
-        let buildings = AmapCapturePolicy.supportsBuildings(style)
+        // 移动中跳过建筑提取：建筑要连截 6 张 600 图并逐像素比对，全在主线程跑，
+        // 会把高德导航视图的车标回调拖到约 3 秒一次（手机+圆屏一起卡）。
+        // 高速移动时建筑也看不清，只截一张基础底图；停车/低速时再补建筑轮廓。
+        let movingFast = (pose?.kmh ?? 0) >= 15
+        let buildings = AmapCapturePolicy.supportsBuildings(style) && !movingFast
         status = "光栅底图：正在准备 1200×1200（2 米/像素）"
         let view = pose.map { BuildingView(x: $0.x, y: $0.y, bearing: lastBearing, radius: 1200) }
         worker.async { [weak self] in
