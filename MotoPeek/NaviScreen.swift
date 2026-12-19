@@ -460,8 +460,8 @@ struct PeekMotorMapView: UIViewRepresentable {
         @objc(mapView:viewForAnnotation:)
         func annotationView(_ m: MAMapView, annotation: MAAnnotation) -> MAAnnotationView? {
             if annotation === car {
-                let v = m.dequeueReusableAnnotationView(withIdentifier: "car")
-                    ?? MAAnnotationView(annotation: annotation, reuseIdentifier: "car")
+                guard let v = (m.dequeueReusableAnnotationView(withIdentifier: "car")
+                    ?? MAAnnotationView(annotation: annotation, reuseIdentifier: "car")) else { return nil }
                 v.annotation = annotation
                 v.image = Self.carImage()
                 v.transform = CGAffineTransform(rotationAngle: CGFloat(heading * .pi / 180))
@@ -489,7 +489,7 @@ struct PeekMotorMapView: UIViewRepresentable {
 
         private static func carImage() -> UIImage {
             let size = CGSize(width: 28, height: 36)
-            return UIGraphicsImageRenderer(size: size).images { ctx in
+            return UIGraphicsImageRenderer(size: size).image { ctx in
                 let p = UIBezierPath()
                 p.move(to: CGPoint(x: 14, y: 2))
                 p.addLine(to: CGPoint(x: 26, y: 32))
