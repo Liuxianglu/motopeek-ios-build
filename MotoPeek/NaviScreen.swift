@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import CoreLocation
 import ObjectiveC
 import AMapNaviKit
 
@@ -376,6 +378,131 @@ struct PeekDriveViewRep: UIViewRepresentable {
     }
 }
 
+// MARK: - 摩托路线手机端自绘导航视图
+// 高德 iOS SDK 没有摩托算路/摩托导航视图，摩托方案走网页抓到的真实折线。
+// SDK 的 AMapNaviDriveView 没收到路线，只会显示空底图；这里用 MAMapView 自己画
+// 路线、车标和终点，车标位置由 RoutePlanner.motorRender 每帧更新。
+struct PeekMotorMapView: UIViewRepresentable {
+    @ObservedObject var router: RoutePlanner
+    let night: Bool
+    let heading: Double
+
+    func makeUIView(context: Context) -> MAMapView {
+        let m = MAMapView(frame: .zero)
+        m.mapType = night ? .standardNight : .standard
+        m.showsUserLocation = false              // 用自己的箭头车标，避免和蓝点重影
+        m.isShowTraffic = true
+        m.isZoomEnabled = false
+        m.isScrollEnabled = false
+        m.isRotateEnabled = false
+        m.showsCompass = false
+        m.showsScale = false
+        m.zoomLevel = 16.2
+        m.delegate = context.coordinator.asDelegate
+        return m
+    }
+
+    func updateUIView(_ m: MAMapView, context: Context) {
+        let c = context.coordinator
+        let coords = router.mapCoords
+        let key = coords.map { "\($0.latitude),\($0.longitude)" }.joined(separator: ",")
+            + "|\(router.destCoord.map { "\($0.latitude),\($0.longitude)" } ?? "")"
+        if c.routeKey != key {
+            c.routeKey = key
+            if let old = m.overlays { m.removeOverlays(old) }
+            let oldPins = (m.annotations ?? []).compactMap { $0 as? MAPointAnnotation }
+            if !oldPins.isEmpty { m.removeAnnotations(oldPins) }
+            c.carAdded = false
+            c.carView = nil
+
+            if coords.count >= 2 {
+                var points = coords
+                if let line = MAPolyline(coordinates: &points, count: UInt(points.count)) {
+                    m.addOverlays([line])
+                }
+            }
+            if let dest = router.destCoord {
+                c.destination.coordinate = dest
+                c.destination.title = "目的地"
+                m.addAnnotation(c.destination)
+            }
+            if coords.count >= 2 {
+                m.showOverlays(m.overlays ?? [], edgePadding: UIEdgeInsets(top: 60, left: 30, bottom: 90, right: 30), animated: false)
+            }
+        }
+        if let pos = router.myCoord {
+            if c.carAdded { m.removeAnnotation(c.car) }
+            c.car.coordinate = pos
+            c.car.title = "当前位置"
+            m.addAnnotation(c.car)
+            c.carAdded = true
+            m.setCenter(pos, animated: false)
+        }
+        c.heading = heading
+        c.carView?.transform = CGAffineTransform(rotationAngle: CGFloat(heading * .pi / 180))
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject {
+        var routeKey = ""
+        var carAdded = false
+        var heading = 0.0
+        weak var carView: MAAnnotationView?
+        let car = MAPointAnnotation()
+        let destination = MAPointAnnotation()
+
+        var asDelegate: MAMapViewDelegate? {
+            class_addProtocol(Coordinator.self, MAMapViewDelegate.self)
+            return (self as AnyObject) as? MAMapViewDelegate
+        }
+
+        @objc(mapView:viewForAnnotation:)
+        func annotationView(_ m: MAMapView, annotation: MAAnnotation) -> MAAnnotationView? {
+            if annotation === car {
+                let v = m.dequeueReusableAnnotationView(withIdentifier: "car")
+                    ?? MAAnnotationView(annotation: annotation, reuseIdentifier: "car")
+                v.annotation = annotation
+                v.image = Self.carImage()
+                v.transform = CGAffineTransform(rotationAngle: CGFloat(heading * .pi / 180))
+                carView = v
+                return v
+            }
+            guard annotation === destination else { return nil }
+            let v = (m.dequeueReusableAnnotationView(withIdentifier: "dest") as? MAPinAnnotationView)
+                ?? MAPinAnnotationView(annotation: annotation, reuseIdentifier: "dest")
+            v?.annotation = annotation
+            v?.pinColor = .red
+            v?.canShowCallout = false
+            return v
+        }
+
+        @objc(mapView:rendererForOverlay:)
+        func renderer(_ m: MAMapView, overlay: MAOverlay) -> MAOverlayRenderer? {
+            guard let line = overlay as? MAPolyline, let r = MAPolylineRenderer(polyline: line) else { return nil }
+            r.lineJoinType = kMALineJoinRound
+            r.lineCapType = kMALineCapRound
+            r.strokeColor = UIColor(red: 0, green: 0.48, blue: 1, alpha: 1)
+            r.lineWidth = 8
+            return r
+        }
+
+        private static func carImage() -> UIImage {
+            let size = CGSize(width: 28, height: 36)
+            return UIGraphicsImageRenderer(size: size).images { ctx in
+                let p = UIBezierPath()
+                p.move(to: CGPoint(x: 14, y: 2))
+                p.addLine(to: CGPoint(x: 26, y: 32))
+                p.addLine(to: CGPoint(x: 14, y: 25))
+                p.addLine(to: CGPoint(x: 2, y: 32))
+                p.close()
+                UIColor.systemBlue.setFill(); p.fill()
+                UIColor.white.setStroke(); p.lineWidth = 2; p.stroke()
+            }
+        }
+    }
+}
+
 // MARK: - 导航中页面
 struct PeekNaviScreen: View {
     @ObservedObject var router = RoutePlanner.shared
@@ -392,12 +519,20 @@ struct PeekNaviScreen: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottomTrailing) {
-                PeekDriveViewRep(
-                    controller: drive, night: nightMap,
-                    edgePadding: PeekHudLayout.mapEdgeInsets(
-                        panelTop: panelHeights.top, panelBottom: panelHeights.bottom,
-                        safeTop: geo.safeAreaInsets.top, safeBottom: geo.safeAreaInsets.bottom))
-                    .ignoresSafeArea()
+                Group {
+                    if router.motorNavigating {
+                        // 摩托真路线：高德 SDK 没有摩托视图，画自己的折线 + 车标
+                        PeekMotorMapView(router: router, night: nightMap, heading: router.myHeading)
+                            .ignoresSafeArea()
+                    } else {
+                        PeekDriveViewRep(
+                            controller: drive, night: nightMap,
+                            edgePadding: PeekHudLayout.mapEdgeInsets(
+                                panelTop: panelHeights.top, panelBottom: panelHeights.bottom,
+                                safeTop: geo.safeAreaInsets.top, safeBottom: geo.safeAreaInsets.bottom))
+                            .ignoresSafeArea()
+                    }
+                }
 
                 PeekNavOverlay(readout: readout, muted: router.voiceMuted, night: nightMap,
                                onOverview: drive.toggleOverview,
@@ -411,6 +546,9 @@ struct PeekNaviScreen: View {
                                onLayout: { panelHeights = $0 })
             }
         }
+        // 导航页出现后再启动 SDK：此时 AMapNaviDriveView 已注册 data representative，
+        // 手机端才有路线折线和车标（之前先 start 再弹页，只有空底图 + HUD）。
+        .onAppear { router.commitPendingStart() }
         // 弹窗只挂在 PeekNavOverlay 一层：父层再挂 alert/dialog 会覆盖子层呈现。
         // showUIElements=false 时高德自带 close/more 按钮不存在，父层那套本来也用不到。
         .onChange(of: router.showNaviScreen) { now in if !now { dismiss() } }

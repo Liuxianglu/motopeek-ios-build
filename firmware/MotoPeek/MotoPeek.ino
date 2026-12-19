@@ -154,8 +154,10 @@ void loop() {
   if (dragActive || animActive) need = true;  // 跟手拖动 / 收尾动画：每帧都重绘（跟手关键）
   // 危险闪烁 / 时钟刷新
   if (app.page == PAGE_TPMS && tpms.dangerConfirmed && millis() - app.redrawAt >= 250) need = true;
-  // 主页（PAGE_HOME）：导航中 ~12fps；否则马里奥动画也需要 ~11fps 才流畅（原先每秒1帧太卡）
-  if (app.page == PAGE_HOME && nav.active && millis() - app.redrawAt >= 80) need = true;
+  // 主页（PAGE_HOME）：导航中原版 2.5D 每像素多做一次抬升采样，降到 ~10fps 保证每帧画完不拖尾；
+  // 其它主题保持 ~12fps；非导航的马里奥动画仍 ~11fps。
+  uint32_t navFrameMs = (nav.active && themeIdx == 0) ? 100 : 80;
+  if (app.page == PAGE_HOME && nav.active && millis() - app.redrawAt >= navFrameMs) need = true;
   else if (app.page == PAGE_HOME && millis() - app.redrawAt >= 90) need = true;
   // 天气页改为 MotoNav 同款静态黑底矢量风格，不再需要动态背景逐帧刷新。
   // 仅当天气数据更新(weather.dirty)时才重绘，省电且避免无谓全屏刷屏。

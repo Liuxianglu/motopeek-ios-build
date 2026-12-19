@@ -82,6 +82,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var status = "输入目的地开始搜索（需先设置高德 Key）"
     @Published var steps: [String] = []
     @Published var cruising = false
+    /// 摩托网页路线用自绘地图播放轨迹（高德 iOS SDK 没有摩托导航视图）
+    @Published var motorNavigating = false
     @Published var waypoints: [SearchHit] = []
     @Published var recent: [String] = []
     @Published var motorcycle = true          // 路线车型：true=摩托，false=自行车/驾车
@@ -99,6 +101,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var mapCoords: [CLLocationCoordinate2D] = []
     @Published var destCoord: CLLocationCoordinate2D?
     @Published var myCoord: CLLocationCoordinate2D?
+    /// 摩托轨迹播放时的车头朝向（手机自绘地图用）
+    @Published var myHeading = 0.0
     @Published var remainText = ""
     // 导航页 HUD（照 MotoNav 导航界面布局，数据来自 AMapNaviInfo / AMapNaviLocation）
     @Published var showNaviScreen = false
@@ -180,6 +184,12 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var motorRoadSent = ""
     private var motorFooterSent = ""
     private var motorArrived = false
+    private var motorUseGPS = false                    // 真·摩托导航：用系统定位推进，不按模拟速度跑
+    private var motorGpsKmh = 0
+    private var motorGpsHeading = 0.0
+    /// SDK 导航必须等 PeekDriveViewRep 注册 data representative 后再 start，
+    /// 否则手机导航视图拿不到路线/车标（只剩底图 + HUD）。
+    private var pendingNaviStart: (emulate: Bool, option: RouteOption)?
 
     override init() {
         amapKey = UserDefaults.standard.string(forKey: "motopeek.amapkey") ?? ""
@@ -245,6 +255,12 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         here = c
         hereGCJ = RoutePlanner.wgsToGcj(c.coordinate.latitude, c.coordinate.longitude)
         myCoord = c.coordinate
+        // 摩托真导航：高德 SDK 没有摩托算路，轨迹播放改由系统 GPS 推进。
+        // 模拟导航仍由 motorTimer 按 simSpeed 跑，不进这里。
+        if motorUseGPS, motorRoute != nil, navigating, !simulationPaused {
+            motorOnRealLocation(c)
+            return
+        }
         let kmh = max(0, Int((c.speed < 0 ? 0 : c.speed) * 3.6))
         let bearing = c.course < 0 ? 0 : c.course
         // NavBase 位姿：#p,frameId,x分米,y分米,hdg,kmh。frameId 必须与光栅/路线包头一致，
@@ -517,6 +533,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let route = motorRoutes[selectedRouteIndex]
         guard route.points.count >= 2 else { status = "摩托路线坐标不足"; return }
         stopMotorPlayback()
+        pendingNaviStart = nil
         motorGeneration += 1
         let gen = motorGeneration
         motorRoute = route
@@ -527,7 +544,12 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         motorLastTick = Date()
         motorLastDir = ""; motorRoadSent = ""; motorFooterSent = ""
         simulating = simulate
+        motorUseGPS = !simulate
+        motorGpsKmh = simulate ? simSpeed : 0
+        motorGpsHeading = 0
+        motorNavigating = true
         navigating = true
+        status = simulate ? "摩托模拟导航 · \(simSpeed) km/h" : "摩托导航中（GPS 轨迹）"
         showArrived = false
         showNaviScreen = true
         naviDataReceived = true
@@ -544,9 +566,11 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         _ = MapFeeder.shared.onRoute(key: "motor-\(route.id.uuidString)", coords: route.coords)
         MapFeeder.shared.start()
         motorRender(route: route, at: 0)
-        let interval = 0.25
+        // 0.4s 一帧即可：圆屏固件自身按车速做连续位姿预测，BLE 命令少一半更稳。
+        let interval = 0.4
         motorTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self = self, self.motorGeneration == gen, self.navigating, !self.simulationPaused else { return }
+            if self.motorUseGPS { return }   // 真·摩托导航由系统定位推进，Timer 只服务模拟
             let now = Date()
             let dt = min(2.0, max(0, now.timeIntervalSince(self.motorLastTick)))
             self.motorLastTick = now
@@ -577,10 +601,12 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let eastWest = dLng * cos(latRad)
         let headingRad = atan2(eastWest, dLat)
         let heading = headingRad * 180 / .pi
-        let kmh = simulationPaused ? 0 : simSpeed
+        let kmh = motorUseGPS ? motorGpsKmh : (simulationPaused ? 0 : simSpeed)
+        let shownHeading = motorUseGPS ? motorGpsHeading : heading
         naviSpeedKmh = kmh
+        myHeading = shownHeading
         myCoord = CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng)
-        MapFeeder.shared.onLocation(lat: p.lat, lng: p.lng, bearing: heading, kmh: kmh)
+        MapFeeder.shared.onLocation(lat: p.lat, lng: p.lng, bearing: shownHeading, kmh: kmh)
 
         // 当前分段与转向距离
         while motorStepIndex < route.steps.count - 1, distance + 2 >= cum[min(route.steps[motorStepIndex].end, cum.count - 1)] {
@@ -649,6 +675,45 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         }
     }
 
+    /// 真·摩托导航：系统 GPS 把车标投影到摩托路线折线上，再复用同一套圆屏协议。
+    private func motorOnRealLocation(_ loc: CLLocation) {
+        guard let route = motorRoute, motorUseGPS, navigating, !simulationPaused else { return }
+        let g = RoutePlanner.wgsToGcj(loc.coordinate.latitude, loc.coordinate.longitude)
+        let projected = motorProject(lat: g.lat, lng: g.lng, on: route)
+        if projected >= 0 {
+            motorProgress = min(route.totalMeters, projected)
+            motorGpsKmh = max(0, Int((loc.speed < 0 ? 0 : loc.speed) * 3.6))
+            if loc.course >= 0 { motorGpsHeading = loc.course }
+            motorRender(route: route, at: motorProgress)
+            if motorProgress >= route.totalMeters - 20 { motorFinish() }
+        }
+    }
+
+    /// 把 GCJ-02 位置投影到折线，返回沿路线已走米数；离路线太远返回 -1。
+    private func motorProject(lat: Double, lng: Double, on route: MotorRoute) -> Double {
+        guard route.points.count >= 2 else { return -1 }
+        let latRad = lat * .pi / 180
+        let kx = cos(latRad)
+        var bestD2 = Double.greatestFiniteMagnitude
+        var bestAt = -1.0
+        for i in 1..<route.points.count {
+            let a = route.points[i - 1], b = route.points[i]
+            let segLat = b.lat - a.lat, segLng = (b.lng - a.lng) * kx
+            let denom = segLat * segLat + segLng * segLng
+            let dy = lat - a.lat, dx = (lng - a.lng) * kx
+            let t = denom > 0 ? min(1.0, max(0.0, (dy * segLat + dx * segLng) / denom)) : 0
+            let pLat = a.lat + t * (b.lat - a.lat)
+            let pLng = a.lng + t * (b.lng - a.lng)
+            let eLat = lat - pLat, eLng = (lng - pLng) * kx
+            let d2 = eLat * eLat + eLng * eLng
+            if d2 < bestD2 {
+                bestD2 = d2
+                bestAt = route.cum[i - 1] + t * (route.cum[i] - route.cum[i - 1])
+            }
+        }
+        return bestD2 < 0.02 * 0.02 ? bestAt : -1   // 离路线超过约 2km 不跳点
+    }
+
     /// 高德转向 action → 圆屏方向码（与 SDK pushGuidance 同一套）
     private static func motorDirCode(_ action: String) -> String {
         if action.contains("掉头") { return "T" }
@@ -678,6 +743,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         if motorRoute != nil { UIApplication.shared.isIdleTimerDisabled = false }
         motorRoute = nil
         motorCum = []
+        motorUseGPS = false
+        motorNavigating = false
     }
 
     /// 算路成功回调 → 提取最多 3 条方案
@@ -805,24 +872,10 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         naviRemainLights = max(0, opt.lights)
         ble.send("#e,\(opt.meters),\(hhmm[0] * 100 + hhmm[1]),\(naviRemainLights)")
         ble.send("#v,0")
-        let ok: Bool
-        if emulate {
-            m.setEmulatorNaviSpeed(Int32(simSpeed))
-            ok = m.startEmulatorNavi()
-        } else {
-            ok = m.startGPSNavi()
-        }
-        if !ok {
-            simulating = false; navigating = false
-            showNaviScreen = false
-            status = "导航没能开始，请确认已选路线、定位与 Key"
-            ble.send("C")
-            MapFeeder.shared.stop()
-            return
-        }
-        // SDK 确认启动后才用方向串把圆屏切进导航页；"S,999" = 直行、离路口很远，不触发橙环。
-        ble.send("S,999")
-        status = emulate ? "模拟导航中 · \(simSpeed) km/h（跑完整路线）" : "导航中（高德实时路况）"
+        // 关键：AMapNaviDriveView 在 fullScreenCover 创建时才注册 data representative。
+        // 若这里直接 startNavi，视图还没订阅，手机端只剩底图 + HUD，没有路线和车标。
+        pendingNaviStart = (emulate, opt)
+        status = emulate ? "正在准备模拟导航…" : "正在准备导航…"
         // 算路结果本身是真实数据：先填 HUD 的剩余里程/耗时/ETA，
         // 避免 SDK 首帧 updateNaviInfo 未到（室内无 GPS 定位）时顶卡全是「—」。
         // 之后 onNaviInfo 每秒覆盖为实时值；没有定位数据时保持全程值不虚报递减。
@@ -838,7 +891,33 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             naviInstruction = destinationName.isEmpty ? "沿 \(opt.label) 路线行驶" : "前往 \(destinationName)"
         }
         pushGuidance(dist: 999)               // 首帧就有方向串 + #e，橙环/HUD 状态自洽
-        showNaviScreen = true                 // 跳转到与 MotoNav 一致的导航界面
+        showNaviScreen = true                 // 先弹出导航页，等 driveView 注册后再 commit
+    }
+
+    /// PeekNaviScreen.onAppear 调用：此时 AMapNaviDriveView 已成为 data representative，
+    /// 再启动 SDK 导航，手机端才能看到真实路线折线与车标。
+    func commitPendingStart() {
+        guard let pending = pendingNaviStart, showNaviScreen, navigating else { return }
+        pendingNaviStart = nil
+        let m = AMapNaviDriveManager.sharedInstance()
+        attachNavi()
+        let ok: Bool
+        if pending.emulate {
+            m.setEmulatorNaviSpeed(Int32(simSpeed))
+            ok = m.startEmulatorNavi()
+        } else {
+            ok = m.startGPSNavi()
+        }
+        if !ok {
+            simulating = false; navigating = false
+            showNaviScreen = false
+            status = "导航没能开始，请确认已选路线、定位与 Key"
+            ble.send("C")
+            MapFeeder.shared.stop()
+            return
+        }
+        ble.send("S,999")                     // 直行、离路口很远：切圆屏进导航页但不触发橙环
+        status = pending.emulate ? "模拟导航中 · \(simSpeed) km/h（跑完整路线）" : "导航中（高德实时路况）"
         tick?.invalidate()
         tick = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.tickFn() }
     }
@@ -914,6 +993,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             showNaviScreen = false
         }
         tick?.invalidate(); tick = nil
+        pendingNaviStart = nil
         AMapNaviDriveManager.sharedInstance().stopNavi()   // 可能同步触发结束回调，finishing 挡重入
         if arrived {
             ble.send("A,0")                 // NavBase 的到达特效由方向串 "A" 触发

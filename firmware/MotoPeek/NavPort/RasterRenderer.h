@@ -36,14 +36,14 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
     float dx = rx * cs + ry * sn, dy = -rx * sn + ry * cs;
     float u = (cx + dx - rasX0) / rasMpp, v = (rasY0 - (cy + dy)) / rasMpp;
     int32_t U = (int32_t)(u * 65536.0f), V = (int32_t)(v * 65536.0f);
-    // 伪 2.5D：同一屏幕 x 上，向上抬 EXTRUDE_H 像素对应的源图采样点。
-    // 用屏幕方向抬升（而非源图方向），旋转地图时建筑仍然朝屏幕上方立起。
-    int32_t Uup = 0, Vup = 0;
+    // 伪 2.5D：屏幕上方 EXTRUDE_H 像素对应的源图偏移量。
+    // 旋转只改变这个常量偏移，逐像素只需一次整数加法，省掉原来的浮点采样点推算。
+    //   uUp = u - H*inv*sn/mpp ; vUp = v + H*inv*cs/mpp
+    int32_t EU = 0, EV = 0;
     if (extrude) {
-      float ryUp = (MAP_PY - (y + EXTRUDE_H + 0.5f)) * inv;
-      float dxUp = rx * cs + ryUp * sn, dyUp = -rx * sn + ryUp * cs;
-      Uup = (int32_t)(((cx + dxUp - rasX0) / rasMpp) * 65536.0f);
-      Vup = (int32_t)(((rasY0 - (cy + dyUp)) / rasMpp) * 65536.0f);
+      float kUp = EXTRUDE_H * inv / rasMpp * 65536.0f;
+      EU = (int32_t)(-kUp * sn);
+      EV = (int32_t)( kUp * cs);
     }
     uint16_t *row = fb+y*LCD_WIDTH;
     int xstep = RM.pix2 ? PIXB : 1;
@@ -65,7 +65,7 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
       uint16_t color=pal[idx];
       if (extrude) {
         // 抬升点若是建筑，屋顶画在当前位置；当前点若是建筑而抬升点不是，则是被抬升后留下的墙面。
-        int32_t uui = Uup >> 16, vvi = Vup >> 16;
+        int32_t uui = (U + EU) >> 16, vvi = (V + EV) >> 16;
         uint8_t up = 0;
         if ((uint32_t)uui < (uint32_t)rasW && (uint32_t)vvi < (uint32_t)rasH) {
           uint32_t k2 = ((uint32_t)((vvi >> 4) * rasBW + (uui >> 4)) << 8) | ((vvi & 15) << 4) | (uui & 15);
@@ -84,7 +84,6 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
       row[x] = color;
       for (int k = 1; k < xstep && x + k <= xb; k++) row[x + k] = color;
       U += DU; V += DV;
-      if (extrude) { Uup += DU; Vup += DV; }
     }
     if (RM.pix2) { DU /= PIXB; DV /= PIXB; }
   }
