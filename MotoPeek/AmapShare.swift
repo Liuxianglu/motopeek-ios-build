@@ -42,18 +42,20 @@ enum AmapShare {
     // MARK: - URL 解析
     /// 从一段文字（URL 或分享文案）里找高德路线分享信息。支持多层跳转与编码。
     static func resolve(_ text: String) async -> SharedRoute? {
-        var candidate = text
+        // 分享文案常含中文说明，先抽出其中的高德链接再解析
+        var candidate = extractAmapURL(text) ?? text
         var seen = Set<String>()
-        for _ in 0..<8 {
+        for _ in 0..<10 {
             if !seen.insert(candidate).inserted { return nil }
             // 先从当前文本解析分享信息；拿到就还原路线（或直接返回直链起终点）
             if let info = parseInfo(candidate) {
                 if let route = await restoreShare(info) { return route }
-                // share 为空的 amapuri 直链：只有起终点，让调用方按起终点算路
+                // share 为空的直链：只有起终点，让调用方按起终点算路
                 if info.share.isEmpty {
                     return SharedRoute(startName: info.sName, startLat: info.sLat, startLng: info.sLng,
                                        endName: info.eName, endLat: info.eLat, endLng: info.eLng,
-                                       points: [], distance: 0, timeS: 0, lights: 0, kind: "驾车")
+                                       points: [], distance: 0, timeS: 0, lights: 0,
+                                       kind: info.mode.isEmpty ? "驾车" : info.mode)
                 }
             }
             // 跟随跳转：取 Location 头，或网页里的高德链接
@@ -71,44 +73,118 @@ enum AmapShare {
         return t.contains("amap.com") || t.contains("amapuri://") || t.contains("androidamap://")
     }
 
+    /// 从分享文案里抽出第一条高德链接（文案常含中文与说明文字）
+    private static func extractAmapURL(_ raw: String) -> String? {
+        let patterns = [
+            #"(?:https?:)?//[A-Za-z0-9.-]*amap\.com/[^\s"'<>，。；、）】]+"#,
+            #"amapuri://[^\s"'<>，。；、）】]+"#,
+            #"androidamap://[^\s"'<>，。；、）】]+"#
+        ]
+        for p in patterns {
+            if let u = first(p, raw) {
+                return u.hasPrefix("//") ? "https:" + u : u
+            }
+        }
+        return nil
+    }
+
+    /// 查询参数字典：URLComponents 对中文 URL 可能失败，失败时手动解析兜底
+    private static func queryDict(_ s: String) -> [String: String] {
+        var d: [String: String] = [:]
+        if let items = URLComponents(string: s)?.queryItems {
+            for item in items { d[item.name] = item.value }
+            if !d.isEmpty { return d }
+        }
+        for part in s.components(separatedBy: "?").dropFirst() {
+            for kv in part.components(separatedBy: "&") {
+                let p = kv.components(separatedBy: "=")
+                if p.count >= 2 { d[p[0]] = p.dropFirst().joined(separator: "=") }
+            }
+        }
+        return d
+    }
+
+    /// 出行方式：优先看 URL 路径/参数，其次用调用方给的兜底值
+    private static func shareMode(_ s: String, fallback: String = "") -> String {
+        let l = s.lowercased()
+        // 摩托：路径 motor / motormap，参数 t=11、type=11、rideType=moto、mode=moto
+        if l.contains("/motor") || l.contains("motormap") || l.contains("ridetype=moto")
+            || l.contains("mode=moto") || l.contains("t=11") || l.contains("type=11")
+            || fallback == "摩托车" { return "摩托车" }
+        // 骑行：路径 ride / bike，参数 rideType=bike、mode=ride
+        if l.contains("/ride") || l.contains("bikeroute") || l.contains("ridetype=bike")
+            || l.contains("mode=ride") || l.contains("mode=bike") { return "自行车" }
+        // 驾车：路径 driving / carmap，参数 mode=car
+        if l.contains("/driving") || l.contains("carmap") || l.contains("mode=car") { return "驾车" }
+        return fallback
+    }
+
+    /// 扁平参数：slat/slon/dlat/dlon + sname/dname，或 from/to（经度,纬度,名称）
+    /// 覆盖 amapuri://、m.amap.com/navigation/*、uri.amap.com/navigation 三种高德链接
+    private static func flatParams(_ s: String) -> ShareInfo? {
+        let q = queryDict(s)
+        var sLat: Double?, sLng: Double?, eLat: Double?, eLng: Double?
+        var sName = "分享起点", eName = "分享目的地"
+        if let a = q["slat"].flatMap(Double.init), let b = q["slon"].flatMap(Double.init),
+           let c = q["dlat"].flatMap(Double.init), let d = q["dlon"].flatMap(Double.init) {
+            sLat = a; sLng = b; eLat = c; eLng = d
+            sName = q["sname"].map(fullDecode) ?? sName
+            eName = q["dname"].map(fullDecode) ?? eName
+        } else if let f = q["from"].flatMap({ lngLatName(fullDecode($0)) }),
+                  let t = q["to"].flatMap({ lngLatName(fullDecode($0)) }) {
+            sLat = f.0; sLng = f.1; sName = f.2
+            eLat = t.0; eLng = t.1; eName = t.2
+        }
+        guard let sLat = sLat, let sLng = sLng, let eLat = eLat, let eLng = eLng else { return nil }
+        // 精确读 query 参数判断车型，避免字符串包含误判（如 dlat=11 被当成 t=11）
+        let tVal = (q["t"] ?? q["type"] ?? "").lowercased()
+        let rideVal = (q["rideType"] ?? q["mode"] ?? "").lowercased()
+        var mode = shareMode(s)
+        if mode.isEmpty {
+            if tVal == "11" || rideVal.contains("moto") { mode = "摩托车" }
+            else if rideVal.contains("ride") || rideVal.contains("bike") { mode = "自行车" }
+            else if rideVal == "car" { mode = "驾车" }
+        }
+        return ShareInfo(sLat: sLat, sLng: sLng, sName: sName,
+                         eLat: eLat, eLng: eLng, eName: eName,
+                         share: q["shareParam"].map(fullDecode) ?? "",
+                         mode: mode,
+                         pathIdx: Int(q["pathIdx"] ?? q["idx"] ?? "") ?? 0)
+    }
+
     private static func parseInfo(_ raw: String) -> ShareInfo? {
         var s = raw
-        for _ in 0..<5 {
-            // amapuri:// / androidamap:// 原生导航 URI（t=3 骑行，类型 11 = 摩托）
-            if s.hasPrefix("amapuri://route/plan?") || s.hasPrefix("androidamap://route?") {
-                var q: [String: String] = [:]
-                for item in URLComponents(string: s)?.queryItems ?? [] { q[item.name] = item.value }
-                guard let slat = q["slat"].flatMap(Double.init), let slng = q["slon"].flatMap(Double.init),
-                      let dlat = q["dlat"].flatMap(Double.init), let dlng = q["dlon"].flatMap(Double.init) else { return nil }
-                let mode = (q["rideType"] == "bike") ? "自行车" : (q["t"] == "11" ? "摩托车" : "驾车")
-                return ShareInfo(sLat: slat, sLng: slng, sName: q["sname"] ?? "分享起点",
-                                 eLat: dlat, eLng: dlng, eName: q["dname"] ?? "分享目的地",
-                                 share: "", mode: mode, pathIdx: 0)
-            }
-            // __r= / &r= 里的分享参数：起点纬,经,名,终点纬,经,名,?,类型,第几条,,,,加密参数
+        for _ in 0..<6 {
+            if let u = extractAmapURL(s) { s = u }
+
+            // 1) 扁平坐标参数（覆盖高德 App「复制链接」生成的网页链接与原生 URI）
+            if let info = flatParams(s) { return info }
+
+            // 2) __r= / &r= 老格式：起点纬,经,名,终点纬,经,名,?,类型,第几条,,,,加密参数
             for m in matches(#"(?:__r|[?&]r)=([^&"'\\s<>]+)"#, s) {
                 let f = m[1].components(separatedBy: ",")
-                guard f.count >= 13,
+                guard f.count >= 6,
                       let sLat = Double(fullDecode(f[0])), let sLng = Double(fullDecode(f[1])),
                       let eLat = Double(fullDecode(f[3])), let eLng = Double(fullDecode(f[4])) else { continue }
-                let share = fullDecode(f[12])
-                guard share.count > 10 else { continue }
-                let mode = first(#"navigation/([A-Za-z]+)/"#, s, group: 1)?.lowercased()
-                    ?? ((fullDecode(f[7]) == "11") ? "motormap" : "carmap")
-                return ShareInfo(sLat: sLat, sLng: sLng, sName: fullDecode(f[2]),
-                                 eLat: eLat, eLng: eLng, eName: fullDecode(f[5]),
-                                 share: share, mode: mode, pathIdx: Int(fullDecode(f[8])) ?? 0)
+                let share = f.count > 12 ? fullDecode(f[12]) : ""
+                let mode = shareMode(s, fallback: f.count > 7 && fullDecode(f[7]) == "11" ? "摩托车" : "")
+                return ShareInfo(sLat: sLat, sLng: sLng, sName: f.count > 2 ? fullDecode(f[2]) : "分享起点",
+                                 eLat: eLat, eLng: eLng, eName: f.count > 5 ? fullDecode(f[5]) : "分享目的地",
+                                 share: share, mode: mode,
+                                 pathIdx: f.count > 8 ? (Int(fullDecode(f[8])) ?? 0) : 0)
             }
-            // shareParam= + saddr/daddr
+
+            // 3) shareParam= + saddr/daddr
             if let sp = first(#"shareParam=([^&"'\\s,<>]+)"#, s, group: 1) {
                 let a = first(#"saddr=([^&"'\\s<>]+)"#, s, group: 1).flatMap({ lngLatName(fullDecode($0)) })
                 let b = first(#"daddr=([^&"'\\s<>]+)"#, s, group: 1).flatMap({ lngLatName(fullDecode($0)) })
                 if let a = a, let b = b {
                     return ShareInfo(sLat: a.0, sLng: a.1, sName: a.2,
                                      eLat: b.0, eLng: b.1, eName: b.2,
-                                     share: fullDecode(sp), mode: "", pathIdx: 0)
+                                     share: fullDecode(sp), mode: shareMode(s), pathIdx: 0)
                 }
             }
+
             let d = s.removingPercentEncoding ?? s
             if d == s { break }
             s = d
@@ -177,8 +253,7 @@ enum AmapShare {
         if let loc = loc {
             next = URL(string: loc, relativeTo: url)?.absoluteString ?? loc
         } else {
-            next = first(#"(?:https?:)?//m\.amap\.com/navigation/[^"'\s<>\\]+"#, body)
-                .map { $0.hasPrefix("//") ? "https:" + $0 : $0 }
+            next = extractAmapURL(body)
         }
         return (body, next)
     }

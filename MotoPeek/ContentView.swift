@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// MotoPeek App 四页：导航 / 胎压 / 圆屏 / 设置（参考 MotoNav 布局，改为我们自己的功能）。
 /// 音乐、天气由圆屏与 App 自动同步，不在 App 单独显示；轨迹规划并入导航页。
@@ -43,6 +44,12 @@ struct ContentView: View {
                         .frame(minHeight: 100)
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.3)))
                     Button {
+                        if let s = UIPasteboard.general.string, !s.isEmpty { shareText = s }
+                    } label: {
+                        Label("从剪贴板粘贴", systemImage: "doc.on.clipboard")
+                            .font(.subheadline)
+                    }.buttonStyle(.bordered)
+                    Button {
                         let t = shareText.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !t.isEmpty else { return }
                         showShareImport = false
@@ -56,6 +63,12 @@ struct ContentView: View {
                 .navigationTitle("导入分享路线")
                 .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("取消") { showShareImport = false } } }
             }
+        }
+        // 分享路线导入结果：成功/失败都明确反馈，不再"点了没反应"
+        .alert("导入分享路线", isPresented: $router.showShareNotice) {
+            Button("好", role: .cancel) { }
+        } message: {
+            Text(router.shareNotice)
         }
         // 点「开始导航 / 模拟导航」跳到与 MotoNav 一致的导航界面
         .fullScreenCover(isPresented: $router.showNaviScreen) { PeekNaviScreen() }

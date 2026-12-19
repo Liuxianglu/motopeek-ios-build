@@ -80,6 +80,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     @Published var query = ""
     @Published var hits: [SearchHit] = []
     @Published var status = "输入目的地开始搜索（需先设置高德 Key）"
+    /// 分享路线导入结果：显式弹窗反馈，避免用户点了导入却"没反应"
+    @Published var shareNotice = ""
+    @Published var showShareNotice = false
     @Published var steps: [String] = []
     @Published var cruising = false
     /// 摩托网页路线用自绘地图播放轨迹（高德 iOS SDK 没有摩托导航视图）
@@ -411,12 +414,16 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     /// 从分享链接/文案还原路线。有坐标的走轨迹播放；只有起终点的按起终点重新算路。
     func importShare(_ text: String) {
         status = "正在解析高德分享链接…"
+        showShareNotice = false
         Task { [weak self] in
             guard let self = self else { return }
             let route = await AmapShare.resolve(text)
             await MainActor.run {
                 guard let r = route else {
-                    self.status = "分享链接解析失败：请确认是高德路线分享，或链接未过期"
+                    let msg = "没识别到路线。请在高德 App 规划好路线后点「分享 → 复制链接」，把整段链接粘贴进来（支持摩托/驾车/骑行）。"
+                    self.status = msg
+                    self.shareNotice = msg
+                    self.showShareNotice = true
                     return
                 }
                 self.stopMotorPlayback()
@@ -431,6 +438,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                                         start: MotorPoint(lat: r.startLat, lng: r.startLng, name: r.startName),
                                         end: MotorPoint(lat: r.endLat, lng: r.endLng, name: r.endName), cum: cum)
                     self.motorRoutes = [mr]
+                    // 分享路线是摩托类型时强制切到摩托模式，避免被当前车型开关带偏
+                    let isMotorShare = r.kind.contains("摩托")
+                    if isMotorShare { self.motorcycle = true }
                     self.routeOptions = [RouteOption(id: 1000, index: 1, label: "高德分享 · \(r.kind)",
                                                      seconds: r.timeS, meters: r.distance, lights: r.lights, toll: 0)]
                     self.selectedRouteIndex = 0
@@ -440,13 +450,21 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                     self.destCoord = self.routeCoords.last
                     self.activeRouteKey = "share-\(mr.id.uuidString)"
                     _ = MapFeeder.shared.onRoute(key: self.activeRouteKey, coords: self.routeCoords)
-                    self.status = "已导入高德分享路线（\(r.kind)，\(r.distance/1000)km），点开始导航"
+                    let kmText = r.distance >= 1000 ? "\(r.distance / 1000) 公里" : "\(r.distance) 米"
+                    let msg = "已导入高德分享路线（\(r.kind)，\(kmText)），点开始导航或模拟导航"
+                    self.status = msg
+                    self.shareNotice = msg
+                    self.showShareNotice = true
                 } else {
                     // 只有起终点：按起终点重新算路（摩托走网页，其它走 SDK）
                     let hit = SearchHit(name: r.endName, address: "", lat: r.endLat, lng: r.endLng)
+                    if r.kind.contains("摩托") { self.motorcycle = true }
                     self.destinationName = r.endName
                     self.plan(hit)
-                    self.status = "已读取分享起终点，正在重新规划路线…"
+                    let msg = "已读取分享起终点（\(r.endName)），正在重新规划\(r.kind)路线…"
+                    self.status = msg
+                    self.shareNotice = msg
+                    self.showShareNotice = true
                 }
             }
         }
