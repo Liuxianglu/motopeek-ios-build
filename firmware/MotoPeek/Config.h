@@ -7,7 +7,7 @@
 #define FW_NAME "MotoPeek"
 #define FW_VERSION "v1.5.8"
 
-// ---- 微雪 ESP32-S3-Touch-AMOLED-1.75 硬件引脚 ----
+// ---- 微雪 ESP32-S3-Touch-AMOLED-1.75C 硬件引脚 ----
 #define LCD_SDIO0 4
 #define LCD_SDIO1 5
 #define LCD_SDIO2 6

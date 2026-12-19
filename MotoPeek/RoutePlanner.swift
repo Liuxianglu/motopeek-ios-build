@@ -481,7 +481,9 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                                 seconds: r.duration, meters: r.distance, lights: r.lights, toll: 0)
                 }
                 self.status = "找到 \(top.count) 条摩托车路线（含禁摩区规避），点一条开始"
-                if let coords = top[0].coords { self.mapCoords = coords; self.destCoord = coords.last }
+                let coords = top[0].coords
+                self.mapCoords = coords
+                self.destCoord = coords.last
             }
         }
     }

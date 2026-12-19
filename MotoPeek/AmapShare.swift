@@ -27,6 +27,15 @@ struct SharedRoute {
     let kind: String              // 驾车 / 摩托车 / 自行车
 }
 
+/// 分享链接里解析出的中间信息（起终点 + 还原所需的 shareParam）
+private struct ShareInfo {
+    let sLat: Double, sLng: Double, sName: String
+    let eLat: Double, eLng: Double, eName: String
+    let share: String
+    let mode: String
+    let pathIdx: Int
+}
+
 enum AmapShare {
     private static let ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 
