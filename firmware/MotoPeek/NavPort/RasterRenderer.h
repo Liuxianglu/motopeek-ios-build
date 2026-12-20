@@ -5,8 +5,9 @@ struct { float cx, cy, sc, cs, sn; uint16_t pal[16]; uint16_t *fb; bool pix2; bo
 #define PIXB 3                                      // v6.1 掌机像素：3×3 个屏幕像素当一个大像素
 // v1.5.11 伪 3D 平视：建筑抬升高度随屏幕纵向变化——远处（屏幕上方）矮、近处（车附近）高，
 // 形成近大远小的立体楼群观感（类似车机 2.5D 平视导航）。罪恶都市等主题不启用。
-#define EXTRUDE_FAR 5                               // 屏幕顶部（最远）楼块抬升像素
-#define EXTRUDE_NEAR 30                             // 车标附近（最近）楼块抬升像素
+// v1.5.13 加大远近差：远处矮、近处高，配合更暗的侧面形成参考图那种俯视倾斜立体楼群。
+#define EXTRUDE_FAR 8                               // 屏幕顶部（最远）楼块抬升像素
+#define EXTRUDE_NEAR 44                             // 车标附近（最近）楼块抬升像素
 
 void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
   uint16_t *fb = RM.fb;
@@ -226,8 +227,11 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   } else {
     for (int i = 0; i < 16; i++) RM.pal[i] = C_BLOCK;
     RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
-    RM.pal[4] = blendF(C_BLOCK,C_ROADM,64);   // 俯视屋顶
-    RM.pal[5] = blendF(C_BLOCK,C_ROADM,112);  // 屋顶轮廓
+    // v1.5.13 屋顶/轮廓与地面拉开对比：参考图是清晰蓝灰立体楼块，
+    // 原来的 64/112 太接近浅色地面，抬升后仍糊成一片。仅影响原版等分类底图主题，
+    // 罪恶都市(1~3) 下面会被 GameMapStyle::palette 覆盖，不受影响。
+    RM.pal[4] = blendF(C_BLOCK,C_ROADM,88);   // 俯视屋顶
+    RM.pal[5] = blendF(C_BLOCK,C_ROADM,148);  // 屋顶轮廓
     if (themeIdx >= 1 && themeIdx <= 3) { const auto p=GameMapStyle::palette(themeIdx,nightOn); RM.pal[4]=p.roof; RM.pal[5]=p.outline; }
     RM.pal[6] = RM.pal[4]; RM.pal[7] = RM.pal[5]; // 保留原绿地类别的屋顶
   }
@@ -239,7 +243,7 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   // v1.5.8 伪 2.5D：只在「原版」(themeIdx=0) 的普通矢量底图上启用。
   // 罪恶都市(1)、卫星图、Vice、极简、像素等主题一律保持原样。
   RM.extrude = themeIdx == 0 && !rasHasPal && !rasterViceValid && !RM.pix2 && styleIdx() != ST_MINIMAL;
-  RM.wall = dim565(RM.pal[4], 20);                    // 抬升后露出的暗色侧面（加深以突出立体感）
+  RM.wall = dim565(RM.pal[4], 13);                    // v1.5.13 侧面压到约 40% 亮度，楼体高度一眼可辨
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
   if (styleIdx() == 1 && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);

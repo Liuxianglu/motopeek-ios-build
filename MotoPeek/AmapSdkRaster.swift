@@ -67,13 +67,10 @@ enum AmapSdkRaster {
         let raw = try take(x: x, y: y, n: n)
         guard stride(from: 0, to: raw.count, by: 7).contains(where: { raw[$0] != raw[0] }) else { throw MapProcessingError.invalid("高德返回纯色底图") }
         if satellite { return try SatelliteRaster.encode(f,cx: cx,cy: cy,half: half,raw: raw,shouldCancel: shouldCancel) }
-        if style == 0 {
-            let q = MapStyles.original(raw)
-            let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000, idx: q.indices, pal: q.palette)
-            MapSampleReport.shared.capture(raw:raw,indices:q.indices,palette:q.palette,packet:packet,w:n,h:n,style:style)
-            guard packet.count <= 480000, RasterPacket.valid(packet) else { throw MapProcessingError.invalid("高德原版底图过大") }
-            onBaseReady?(packet); return RasterResult(bytes: packet, tiles: 1, fromCache: 0)
-        }
+        // v1.0.34：原版(style 0) 不再走 MapStyles.original 的 16 色调色板。
+        // 调色板包会让固件 rasHasPal=true，从而禁用伪 2.5D 楼块抬升（RM.extrude），
+        // 圆屏只剩扁平色块 —— 用户反馈「原版俯仰角度不够、建筑不清晰」。
+        // 改走与罪恶都市相同的分类底图，并在下方继续做建筑轮廓提取，产出 4..7 屋顶类别。
         if style == 5 {
             let minimal=MapStyles.minimal(raw,size:n)
             let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000, idx: minimal)

@@ -163,11 +163,13 @@ final class MapFeeder: ObservableObject {
             awaitingConfirm = false       // 回执丢失：放行重发，不把链路永久卡死
         }
         let distance = hypot(p.x - chunkCx, p.y - chunkCy)
-        // v1.0.28 导航顺滑：导航中只保留 start() 进导航时那一块底图，绝不因距离再离屏截图。
-        // takeSnapshot 会独占高德渲染把导航车标冻到约 3 秒一跳（手机+圆屏一起卡）；底图块
-        // 本身 2400×2400m 已覆盖整段常规行程，车标/速度/转向全部靠 BLE 实时推，不依赖底图刷新。
-        // 仅在「还没底图」或「样式被用户切换」时才补截；巡航无导航车标可冻结，仍按距离换块。
-        let distanceRefresh = router.navigating ? false : (distance > REFRESH)
+        // v1.0.34 恢复按距离换块：v1.0.28 曾为「止卡顿」把导航中的换块冻结，
+        // 但只留 start() 那一块 2400×2400m 光栅，跑出去之后固件 rasOK=false，
+        // 导航页退化成 fillScreen(C_BLOCK) 白底 + 矢量蓝色折线 —— 用户反馈的
+        // 「模拟导航到后面只有蓝色折线、底图一片白色」。真正的卡顿根因是折线点
+        // 稀疏（已用 MotorRoute.at 插值修掉），与换块无关，因此恢复 MotoNav 的
+        // 覆盖策略：离块中心超过 REFRESH 就准备下一块，并保留 bulkPending 门控防叠加。
+        let distanceRefresh = distance > REFRESH
         let needsMap = !haveChunk || distanceRefresh || chunkStyle != ScreenSettings.shared.navTheme
         // 同 MotoNav：上一批 bulk 还没发完就不再排下一批，避免截图/重发包叠加把主线程与链路压死。
         guard needsMap, !fetching, !awaitingConfirm, !ble.bulkPending,
@@ -191,7 +193,11 @@ final class MapFeeder: ObservableObject {
         // 会把高德导航视图的车标回调拖到约 3 秒一次（手机+圆屏一起卡）。
         // 高速移动时建筑也看不清，只截一张基础底图；停车/低速时再补建筑轮廓。
         let movingFast = (pose?.kmh ?? 0) >= 15
-        let buildings = AmapCapturePolicy.supportsBuildings(style) && !movingFast
+        // v1.0.34：原版(style 0) 的立体楼块靠 4..7 屋顶类别，行进中也必须提取，
+        // 否则模拟导航一路只有扁平路网（用户要的「俯视角度 + 建筑」就出不来）。
+        // 其它主题仍保持高速跳过建筑提取的性能策略；原版加上 shouldYield，
+        // 新块请求一起旧任务立刻让出，避免连截 4 张 600 图霸占主线程。
+        let buildings = AmapCapturePolicy.supportsBuildings(style) && (!movingFast || style == 0)
         status = "光栅底图：正在准备 1200×1200（2 米/像素）"
         let view = pose.map { BuildingView(x: $0.x, y: $0.y, bearing: lastBearing, radius: 1200) }
         worker.async { [weak self] in
@@ -205,7 +211,8 @@ final class MapFeeder: ObservableObject {
                     includeBuildings: buildings,
                     shouldCancel: { token.isCancelled },
                     style: style,
-                    buildingView: view)
+                    buildingView: view,
+                    shouldYield: { token.isCancelled })
                 DispatchQueue.main.async {
                     guard self.requestSerial == serial else { return }
                     self.fetching = false

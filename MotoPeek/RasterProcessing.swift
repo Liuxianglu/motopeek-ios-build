@@ -81,7 +81,10 @@ enum MapStyleTransfer {
     static func matches(_ packet:Data,style:Int)->Bool {
         guard RasterPacket.valid(packet) else {return false}
         let bytes=[UInt8](packet),flags=RasterPacket.u16(bytes,14)
-        if style==0 {return flags&0x8000 != 0}
+        // v1.0.34：原版(style 0) 从「调色板彩色截图」改回「分类底图 + 建筑轮廓包」，
+        // 这样固件 rasHasPal=false，伪 2.5D 立体楼块才能启用。缓存里旧的调色板包
+        // 会自然判为不匹配并重截一次，不会把扁平色块继续推给圆屏。
+        if style==0 {return flags&0x8000 == 0}
         if style != 5 {return (1...9).contains(style) && flags&0x8000 == 0}
         if style==5 {
             guard flags==2000 else {return false}
@@ -98,7 +101,8 @@ enum MapStyleTransfer {
 
 
 enum AmapCapturePolicy {
-    static func supportsBuildings(_ style: Int) -> Bool { (1...3).contains(style) }
+    // v1.0.34：原版(0) 也走建筑轮廓提取，产出 4..7 屋顶类别；固件据此做伪 2.5D 抬升。
+    static func supportsBuildings(_ style: Int) -> Bool { style == 0 || (1...3).contains(style) }
     // SDK zoom is based on logical view bounds, not on Retina screenshot pixel count.
     // Keep the 3x drawable below 4096 pixels; 1200 points still exceeds zoom 17
     // for a 1.2km building tile. Android pixel dimensions are not iOS points.

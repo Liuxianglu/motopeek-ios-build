@@ -86,11 +86,13 @@ final class AmapCaptureHost: NSObject {
             let m = try ensureMap(size: CGFloat(AmapCapturePolicy.renderSize(for: n)))
             satelliteCapture=satellite
             m.mapType = satellite ? .satellite : .standard
-            m.isShowsLabels = style == 0
+            // v1.0.34：原版也改走「基础底图截图关建筑层 -> 600 差分提取建筑轮廓」，
+            // 与罪恶都市一致。基础截图若自带 SDK 建筑层，会污染颜色分类，
+            // 也无法产出固件伪 2.5D 需要的 4..7 屋顶类别。
+            m.isShowsLabels = false
             pending = completion; reference = nil; referenceProjection = nil; emptyBuildingChecks = 0; started = Date(); serial += 1
             let id = serial
-            // Native style keeps the SDK's own building layer; Vice City uses its separate extraction pass.
-            m.isShowsBuildings = style == 0; m.rotationDegree = 0; m.cameraDegree = n == 600 ? 0.05 : 0
+            m.isShowsBuildings = false; m.rotationDegree = 0; m.cameraDegree = n == 600 ? 0.05 : 0
             let margin = n == 600 ? 20.0 : 100.0
             let north = frame.lat(Double(y) + margin), south = frame.lat(Double(y) - Double(n)*self.mpp - margin)
             let west = frame.lng(Double(x) - margin), east = frame.lng(Double(x) + Double(n)*self.mpp + margin)

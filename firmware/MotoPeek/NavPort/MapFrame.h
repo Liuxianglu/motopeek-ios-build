@@ -30,8 +30,11 @@ void drawMapFrame() {
   float vdt = lastViewAt ? (t - lastViewAt) / 1000.0f : 0.05f;
   lastViewAt = t;
   if (vdt > 0.25f) vdt = 0.25f;
-  float hstep = dh * (1.0f - expf(-vdt / 0.22f));       // v6.7 0.35 → 0.22 秒：追得更紧
-  float hmax = fminf(70.0f * vdt, 3.5f);                // v6.0 每帧最多转 3.5°（防撕裂）
+  // v1.5.13 用户明确「箭头朝向不变，旋转底图就可以」：车标固定朝上，朝向变化完全
+  // 由 cs/sn 带着整张底图 + 路线一起转来表达。起步/转弯时把追随再调紧一点
+  // （0.22s → 0.12s，每帧上限 3.5° → 9°），否则前几秒底图像是没转、看着像箭头卡住。
+  float hstep = dh * (1.0f - expf(-vdt / 0.12f));
+  float hmax = fminf(180.0f * vdt, 9.0f);
   if (hstep > hmax) hstep = hmax;
   if (hstep < -hmax) hstep = -hmax;
   viewHdg += hstep;
@@ -106,7 +109,8 @@ void drawMapFrame() {
   if (!dragon && !cleanOn && !cruiseOn) drawMapLights(cx, cy, sc, cs, sn);   // v3.2 路线上的红绿灯（v4.9 清爽模式不画；v7.6 巡航不画）
   if (!dragon) drawMapCams(cx, cy, sc, cs, sn);                      // v3.5 电子眼
   if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
-  drawPlayer(CX, MAP_PY, hPred - viewHdg);
+  // 车头箭头恒朝屏幕上方；航向变化由上面的 viewHdg 旋转底图/路线呈现（v1.5.13 用户指定）。
+  drawPlayer(CX, MAP_PY);
   profMark(3);
   {
     int st = styleIdx();                                // v6.1 纸地图、蓝图、掌机像素不压暗边缘

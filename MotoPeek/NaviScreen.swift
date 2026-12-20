@@ -441,20 +441,20 @@ struct PeekMotorMapView: UIViewRepresentable {
             }
         }
         if let pos = router.myCoord {
-            if c.carAdded {
-                // 车标已存在：只改坐标并对同一 annotation 重新 addAnnotation 刷新位置。
-                // 高德识别为同一对象，复用已有 view，不重建、不 setCenter，开销很小。
-                c.car.coordinate = pos
-                m.addAnnotation(c.car)
-            } else {
-                c.car.coordinate = pos
+            // v1.0.34：恢复导航跟随。之前为了「止卡顿」去掉每帧 setCenter，
+            // 结果手机端地图视角不跟车标走，箭头很快跑到屏幕边缘。
+            // 真正的卡顿根因是折线点稀疏（已用 MotorRoute.at 插值修掉），
+            // setCenter 不是瓶颈，这里恢复每帧跟随 + 按航向旋转（车头朝上）。
+            c.car.coordinate = pos
+            if !c.carAdded {
                 c.car.title = "当前位置"
-                m.addAnnotation(c.car)
                 c.carAdded = true
-                m.setCenter(pos, animated: false)   // 只在首次添加时居中一次
             }
+            m.addAnnotation(c.car)
+            m.setCenter(pos, animated: false)      // 视口跟着箭头走（北朝上，不转地图）
         }
         c.heading = heading
+        // 北朝上地图：箭头按地理航向旋转，转弯时指向随之变化
         c.carView?.transform = CGAffineTransform(rotationAngle: CGFloat(heading * .pi / 180))
     }
 
