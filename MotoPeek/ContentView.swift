@@ -276,7 +276,7 @@ struct ContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("MotoNav").font(.largeTitle.bold())
+                    Text("MotoPeek").font(.largeTitle.bold())
                     Spacer()
                     Text(ble.connected ? "圆屏已连接" : "正在连接圆屏…")
                         .font(.caption).foregroundColor(ble.connected ? .green : .orange)
