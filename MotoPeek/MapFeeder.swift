@@ -47,14 +47,11 @@ final class MapFeeder: ObservableObject {
     private var requestSerial = 0
     private var workToken = PeekCancelToken()
     private var lastFetchFail = Date.distantPast
-    /// 同 MotoNav：渲染可用性开关。导航页在前台时关掉，禁止再启动离屏截图
-    /// （AmapCaptureHost 的 takeSnapshot(timeoutInterval:3) + 0.8s 递归重试全在主线程，
-    /// 会抢占手机端导航地图渲染，让车标/拖动都变成几秒一跳）。
-    private var renderingAvailable = true
-    private var captureDeadline: Date?
-    private var canCapture: Bool {
-        renderingAvailable && UIApplication.shared.applicationState == .active
-    }
+    // v1.0.32 回退 v1.0.30 的 setRenderingAvailable 截图暂停：
+    // 首块底图（含建筑）实际要 5~15 秒才截完，导航页 3.5 秒强制 cancel 会把
+    // 唯一一块底图掐掉，之后 canCapture=false 让它永远不再截 —— 圆屏因此一直
+    // 停在 HUD 大字页。真正的卡顿根因是折线点稀疏（已用 MotorRoute.at 插值修掉），
+    // 截图只需进入导航时一次，不会持续卡。这里恢复底图能正常截取与推送。
 
     // 当前路线
     private var routeId = 0
@@ -121,29 +118,10 @@ final class MapFeeder: ObservableObject {
         if let bytes = routeBytes { ble.sendBulk(type: Self.TYPE_ROUTE, id: routeId, data: bytes) }
     }
 
-    /// 同 MotoNav MapFeeder.setRenderingAvailable：导航页出现/收起时切换截图许可。
-    /// 关键差别：进入导航时不立刻 cancel 在途截图——start() 已排好的那一块必须让它
-    /// 截完推给圆屏，否则圆屏会永远停在占位画面。只给 3.5 秒宽限，超时强制取消
-    /// 截图宿主，彻底释放主线程与高德渲染；之后导航页期间不再有任何新截图。
+    /// v1.0.32：不再因导航页显示而暂停截图（那会把唯一一块底图掐掉，圆屏永远出不来）。
+    /// 只需保证切回前台/重连时允许补截即可。
     func setRenderingAvailable(_ active: Bool) {
-        renderingAvailable = active
-        if active {
-            captureDeadline = nil
-            lastFetchFail = .distantPast
-            return
-        }
-        let deadline = Date().addingTimeInterval(3.5)
-        captureDeadline = deadline
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in
-            guard let self = self, !self.renderingAvailable,
-                  let d = self.captureDeadline, d == deadline else { return }
-            self.captureDeadline = nil
-            self.workToken.cancel()
-            self.requestSerial += 1
-            self.fetching = false
-            AmapCaptureHost.shared.cancel()
-            self.status = "光栅底图：导航页显示中，已暂停离屏截图"
-        }
+        if active { lastFetchFail = .distantPast }
     }
 
     /// 退出导航
@@ -192,8 +170,9 @@ final class MapFeeder: ObservableObject {
         let distanceRefresh = router.navigating ? false : (distance > REFRESH)
         let needsMap = !haveChunk || distanceRefresh || chunkStyle != ScreenSettings.shared.navTheme
         // 同 MotoNav：上一批 bulk 还没发完就不再排下一批，避免截图/重发包叠加把主线程与链路压死。
-        guard needsMap, !fetching, !awaitingConfirm, !ble.bulkPending, canCapture,
-              Date().timeIntervalSince(lastFetchFail) > 6 else { return }
+        guard needsMap, !fetching, !awaitingConfirm, !ble.bulkPending,
+              Date().timeIntervalSince(lastFetchFail) > 6,
+              UIApplication.shared.applicationState == .active else { return }
         let a = bearing * .pi / 180
         let ahead = kmh > 5 ? AHEAD : 0
         fetchChunk(f, cx: p.x + sin(a) * ahead, cy: p.y + cos(a) * ahead)
@@ -366,8 +345,7 @@ final class MapFeeder: ObservableObject {
         awaitingConfirm = false
         stagedUpgrade = nil
         workToken.cancel(); requestSerial += 1; fetching = false
-        // 同 MotoNav：渲染不可用（导航页显示中）时不启新截图，只更新状态，等收起导航页再补。
-        if style != 11, canCapture, let f = frame, let p = pose, router.navigating || router.cruising {
+        if style != 11, let f = frame, let p = pose, router.navigating || router.cruising {
             fetchChunk(f, cx: p.x, cy: p.y)
         }
     }

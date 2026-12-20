@@ -268,7 +268,11 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         guard let c = ls.last else { return }
         here = c
         hereGCJ = RoutePlanner.wgsToGcj(c.coordinate.latitude, c.coordinate.longitude)
-        myCoord = c.coordinate
+        // v1.0.32：摩托导航中，手机箭头车标只读 motorRender 的路线插值点。
+        // 之前这里无条件用系统 GPS 覆盖 myCoord（真机物理位置），0.4s 后
+        // 又被 motorRender 拉回路线 —— 手机箭头「不定时偏移一下又回来」。
+        // 摩托位姿统一由 motorRender/myCoord 单一出口负责，系统定位不再插手。
+        if !motorNavigating { myCoord = c.coordinate }
         // 摩托真导航：高德 SDK 没有摩托算路，轨迹播放改由系统 GPS 推进。
         // 模拟导航仍由 motorTimer 按 simSpeed 跑，不进这里。
         if motorUseGPS, motorRoute != nil, navigating, !simulationPaused {
@@ -594,6 +598,11 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         motorArrived = false
         motorLastTick = Date()
         motorLastDir = ""; motorRoadSent = ""; motorFooterSent = ""
+        // 清掉上一程 SDK 导航残留的外推锚点：否则即使 tickFn 不再发位姿，
+        // 旧的 poseAnchor 也可能在其它路径把圆屏车标带偏。摩托位姿只认路线插值点。
+        poseAnchor = nil
+        poseAnchorAt = .distantPast
+        speedMps = 0; baseDist = 0
         simulating = simulate
         motorUseGPS = !simulate
         motorGpsKmh = simulate ? simSpeed : 0
@@ -977,6 +986,11 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     /// 两次 SDK 回调之间按车速推算剩余距离，圆屏数字更顺
     private func tickFn() {
+        // v1.0.32：摩托导航的车标位姿只由 motorRender（路线插值点）这一路发 #p。
+        // tickFn 原本按旧 poseAnchor 做直线外推，和 motorRender 交替发 #p，
+        // 两个位置源叠加 → 圆屏车标「不定时偏移一下又回来」（外推点越跑越偏，
+        // 插值点又把它拉回路线）。摩托导航期间必须让 tickFn 只做距离推算、绝不发位姿。
+        if motorNavigating { return }
         // 看门狗：SDK 接受了启动但首帧一直不来才退回，避免导航页永久卡住。
         // 放宽到 30 秒：模拟导航/室内无 GPS 时首帧诱导回调可能较慢，
         // 太短会误杀正常导航（表现为"点模拟导航十几秒就闪退回选择页"）。
@@ -1055,6 +1069,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         simulationPaused = false
         naviInfoReceived = false
         naviDataReceived = false
+        poseAnchor = nil; poseAnchorAt = .distantPast
+        speedMps = 0; baseDist = 0
         naviLaneImage = nil; naviCrossImage = nil
         clearLaneOverlay(); clearCameraOverlay()
         let arrived = msg.contains("到达")
