@@ -3,7 +3,10 @@
 // v5.7 改成按行分给两个核心画（参数放在全局变量里）
 struct { float cx, cy, sc, cs, sn; uint16_t pal[16]; uint16_t *fb; bool pix2; bool extrude; uint16_t wall; int32_t viceGain; int viceRotation; } RM;
 #define PIXB 3                                      // v6.1 掌机像素：3×3 个屏幕像素当一个大像素
-#define EXTRUDE_H 8                                 // v1.5.8 伪 2.5D：建筑屋顶向屏幕上方抬升的像素高度
+// v1.5.11 伪 3D 平视：建筑抬升高度随屏幕纵向变化——远处（屏幕上方）矮、近处（车附近）高，
+// 形成近大远小的立体楼群观感（类似车机 2.5D 平视导航）。罪恶都市等主题不启用。
+#define EXTRUDE_FAR 5                               // 屏幕顶部（最远）楼块抬升像素
+#define EXTRUDE_NEAR 30                             // 车标附近（最近）楼块抬升像素
 
 void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
   uint16_t *fb = RM.fb;
@@ -36,12 +39,15 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
     float dx = rx * cs + ry * sn, dy = -rx * sn + ry * cs;
     float u = (cx + dx - rasX0) / rasMpp, v = (rasY0 - (cy + dy)) / rasMpp;
     int32_t U = (int32_t)(u * 65536.0f), V = (int32_t)(v * 65536.0f);
-    // 伪 2.5D：屏幕上方 EXTRUDE_H 像素对应的源图偏移量。
-    // 旋转只改变这个常量偏移，逐像素只需一次整数加法，省掉原来的浮点采样点推算。
+    // v1.5.11 伪 3D 平视：抬升量随屏幕纵向线性变化——顶部（远）矮、车标（近）高。
+    // 每行只算一次 kUp，逐像素仍是一次整数加法，不增加每像素开销。
     //   uUp = u - H*inv*sn/mpp ; vUp = v + H*inv*cs/mpp
     int32_t EU = 0, EV = 0;
     if (extrude) {
-      float kUp = EXTRUDE_H * inv / rasMpp * 65536.0f;
+      float t = (y + 0.5f - (CX - 212.0f)) / (MAP_PY - (CX - 212.0f));
+      if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+      float eh = EXTRUDE_FAR + (EXTRUDE_NEAR - EXTRUDE_FAR) * t;
+      float kUp = eh * inv / rasMpp * 65536.0f;
       EU = (int32_t)(-kUp * sn);
       EV = (int32_t)( kUp * cs);
     }
@@ -233,7 +239,7 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   // v1.5.8 伪 2.5D：只在「原版」(themeIdx=0) 的普通矢量底图上启用。
   // 罪恶都市(1)、卫星图、Vice、极简、像素等主题一律保持原样。
   RM.extrude = themeIdx == 0 && !rasHasPal && !rasterViceValid && !RM.pix2 && styleIdx() != ST_MINIMAL;
-  RM.wall = dim565(RM.pal[4], 24);                    // 抬升后露出的暗色侧面
+  RM.wall = dim565(RM.pal[4], 20);                    // 抬升后露出的暗色侧面（加深以突出立体感）
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
   if (styleIdx() == 1 && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);

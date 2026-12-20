@@ -100,7 +100,15 @@ final class MapFeeder: ObservableObject {
         haveChunk = false
         awaitingConfirm = false
         stagedUpgrade = nil
-        if ScreenSettings.shared.navTheme != 11 { fetchChunk(f, cx: p.x, cy: p.y) }
+        // v1.0.28：导航中不再换块，进导航这一块要把中心往前放，尽量覆盖前方行程。
+        // 用最近一次航向把中心前移 AHEAD；底图半边长 1200m，够覆盖一段市内路线。
+        var bx = p.x, by = p.y
+        if router.navigating {
+            let a = (lastBearing ?? 0) * .pi / 180
+            bx = p.x + sin(a) * AHEAD
+            by = p.y + cos(a) * AHEAD
+        }
+        if ScreenSettings.shared.navTheme != 11 { fetchChunk(f, cx: bx, cy: by) }
         if let bytes = routeBytes { ble.sendBulk(type: Self.TYPE_ROUTE, id: routeId, data: bytes) }
     }
 
@@ -144,7 +152,12 @@ final class MapFeeder: ObservableObject {
             awaitingConfirm = false       // 回执丢失：放行重发，不把链路永久卡死
         }
         let distance = hypot(p.x - chunkCx, p.y - chunkCy)
-        let needsMap = !haveChunk || distance > REFRESH || chunkStyle != ScreenSettings.shared.navTheme
+        // v1.0.28 导航顺滑：导航中只保留 start() 进导航时那一块底图，绝不因距离再离屏截图。
+        // takeSnapshot 会独占高德渲染把导航车标冻到约 3 秒一跳（手机+圆屏一起卡）；底图块
+        // 本身 2400×2400m 已覆盖整段常规行程，车标/速度/转向全部靠 BLE 实时推，不依赖底图刷新。
+        // 仅在「还没底图」或「样式被用户切换」时才补截；巡航无导航车标可冻结，仍按距离换块。
+        let distanceRefresh = router.navigating ? false : (distance > REFRESH)
+        let needsMap = !haveChunk || distanceRefresh || chunkStyle != ScreenSettings.shared.navTheme
         guard needsMap, !fetching, !awaitingConfirm,
               Date().timeIntervalSince(lastFetchFail) > 6, UIApplication.shared.applicationState == .active else { return }
         let a = bearing * .pi / 180

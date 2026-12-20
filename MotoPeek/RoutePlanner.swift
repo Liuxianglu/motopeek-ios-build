@@ -423,7 +423,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     // MARK: - 高德 App 分享路线导入
     /// 从分享链接/文案还原路线。有坐标的走轨迹播放；只有起终点的按起终点重新算路。
-    func importShare(_ text: String) {
+    /// autoStart=true：粘贴导入成功后直接开跑（模拟导航跑完整路线），无需再点开始按钮。
+    func importShare(_ text: String, autoStart: Bool = false) {
         status = "正在解析高德分享链接…"
         showShareNotice = false
         Task { [weak self] in
@@ -462,10 +463,16 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                     self.activeRouteKey = "share-\(mr.id.uuidString)"
                     _ = MapFeeder.shared.onRoute(key: self.activeRouteKey, coords: self.routeCoords)
                     let kmText = r.distance >= 1000 ? "\(r.distance / 1000) 公里" : "\(r.distance) 米"
-                    let msg = "已导入高德分享路线（\(r.kind)，\(kmText)），点开始导航或模拟导航"
-                    self.status = msg
-                    self.shareNotice = msg
-                    self.showShareNotice = true
+                    if autoStart {
+                        // 一键粘贴导航：导入后直接开跑，不再要求点「开始导航」。
+                        self.status = "已导入高德路线（\(r.kind)，\(kmText)），正在开始导航"
+                        self.startSimulation()
+                    } else {
+                        let msg = "已导入高德分享路线（\(r.kind)，\(kmText)），点开始导航或模拟导航"
+                        self.status = msg
+                        self.shareNotice = msg
+                        self.showShareNotice = true
+                    }
                 } else {
                     // 只有起终点：按起终点重新算路（摩托走网页，其它走 SDK）
                     let hit = SearchHit(name: r.endName, address: "", lat: r.endLat, lng: r.endLng)
@@ -479,6 +486,21 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                 }
             }
         }
+    }
+
+    /// 一键粘贴导航：读取剪贴板里的高德路线链接，直接导入并开始导航。
+    /// 由 App 启动/回前台时调用；系统会在读取剪贴板时弹「想从高德地图粘贴」授权框。
+    /// 同一链接 30 秒内不重复导入，避免每次回到前台都重跑。
+    private var lastAutoPaste = ""
+    private var lastAutoPasteAt = Date.distantPast
+    func pasteAndGoFromClipboard() -> Bool {
+        guard let s = UIPasteboard.general.string, AmapShare.looksLikeShare(s) else { return false }
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t == lastAutoPaste, Date().timeIntervalSince(lastAutoPasteAt) < 30 { return false }
+        lastAutoPaste = t
+        lastAutoPasteAt = Date()
+        importShare(t, autoStart: true)
+        return true
     }
 
     // MARK: - 网页摩托路线：算路 + 轨迹播放

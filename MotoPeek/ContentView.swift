@@ -54,9 +54,9 @@ struct ContentView: View {
                         guard !t.isEmpty else { return }
                         showShareImport = false
                         shareText = ""
-                        router.importShare(t)
+                        router.importShare(t, autoStart: true)
                     } label: {
-                        Text("导入路线").frame(maxWidth: .infinity)
+                        Text("导入并直接导航").frame(maxWidth: .infinity)
                     }.buttonStyle(.borderedProminent).disabled(shareText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Spacer()
                 }.padding()
@@ -80,6 +80,12 @@ struct ContentView: View {
             if router.showNaviScreen && !router.navigating {
                 router.showNaviScreen = false
                 router.showArrived = false
+            }
+            // v1.0.28：从高德复制链接后打开 App，系统会自动弹「想从高德地图粘贴」；
+            // 用户点允许后读到的就是路线链接，直接导入并开始导航，无需再点任何按钮。
+            // 延迟一点等剪贴板权限提示与 UI 稳定。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                _ = router.pasteAndGoFromClipboard()
             }
         }
         .onChange(of: ble.connected) { connected in
@@ -270,73 +276,13 @@ struct ContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("去哪儿").font(.largeTitle.bold())
+                    Text("MotoNav").font(.largeTitle.bold())
                     Spacer()
                     Text(ble.connected ? "圆屏已连接" : "正在连接圆屏…")
                         .font(.caption).foregroundColor(ble.connected ? .green : .orange)
                 }
 
-                // 搜索 / 最近目的地（官方同一入口）
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        TextField("搜索地点、地址", text: $router.query)
-                            .submitLabel(.search)
-                            .onSubmit { router.search(router.query) }
-                            .textFieldStyle(.roundedBorder)
-                        Button("搜索") { router.search(router.query) }.buttonStyle(.borderedProminent)
-                    }
-                    if !router.hits.isEmpty {
-                        ForEach(router.hits.prefix(8)) { h in
-                            HStack {
-                                Button {
-                                    router.plan(h)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(h.name).font(.subheadline)
-                                        Text(h.address).font(.caption).foregroundColor(.secondary)
-                                    }
-                                }
-                                Spacer()
-                                Button { router.addWaypoint(h) } label: {
-                                    Image(systemName: "plus.circle")
-                                }.buttonStyle(.borderless)
-                            }
-                        }
-                    }
-                    if !router.destinationName.isEmpty {
-                        Divider()
-                        HStack {
-                            Label(router.destinationName, systemImage: "mappin.circle.fill").foregroundColor(.cyan)
-                            Spacer()
-                            Button("换目的地") { router.query = ""; router.hits = [] }.font(.caption)
-                        }
-                        if !router.waypoints.isEmpty {
-                            Button("清空途经点（\(router.waypoints.count)）") { router.clearWaypoints() }.font(.caption)
-                        }
-                    }
-                }
-                .card()
-
-                // 路线与分享：车型、途经点、模拟速度（官方路线规划入口等价流程）
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("路线规划").font(.headline)
-                    Picker("出行方式", selection: $router.motorcycle) {
-                        Text("摩托车").tag(true)
-                        Text("自行车 / 驾车").tag(false)
-                    }.pickerStyle(.segmented)
-                    Text("模拟速度").font(.caption).foregroundColor(.secondary)
-                    Picker("模拟速度", selection: $router.simSpeed) {
-                        Text("60 km/h").tag(60); Text("100 km/h").tag(100); Text("120 km/h").tag(120)
-                    }.pickerStyle(.segmented)
-                    Toggle("不走高速", isOn: $router.avoidHighway)
-                    Divider()
-                    Button { showShareImport = true } label: {
-                        Label("导入高德 App 分享的路线", systemImage: "square.and.arrow.down")
-                    }.font(.subheadline)
-                }
-                .card()
-
-                // 巡航模式（官方同款卡片）
+                // v1.0.28：巡航模式放最上面（官方 MotoNav 布局）
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("巡航模式").font(.headline)
@@ -349,6 +295,49 @@ struct ContentView: View {
                     } label: {
                         Text(router.cruising ? "结束巡航" : "开始巡航").frame(maxWidth: .infinity)
                     }.buttonStyle(.borderedProminent)
+                }
+                .card()
+
+                // v1.0.28：去掉「去哪儿」搜索框（那是汽车导航路径）。
+                // 主入口改为「粘贴高德路线开始导航」——复制高德链接后打开本 App，
+                // 系统弹「想从高德地图粘贴」，允许后直接导入并开始导航。
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("粘贴高德路线，直接开始导航").font(.headline)
+                    Text("在高德 App 规划好路线 → 分享 → 复制链接；回到本 App 会自动弹粘贴确认，允许后即刻导航。")
+                        .font(.caption).foregroundColor(.secondary)
+                    Button {
+                        if !router.pasteAndGoFromClipboard() { showShareImport = true }
+                    } label: {
+                        Label("从剪贴板粘贴并导航", systemImage: "doc.on.clipboard.fill")
+                            .frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent)
+                    Button { showShareImport = true } label: {
+                        Label("手动粘贴链接（打开输入页）", systemImage: "square.and.arrow.down")
+                            .font(.subheadline)
+                    }
+                    if !router.destinationName.isEmpty {
+                        Divider()
+                        HStack {
+                            Label(router.destinationName, systemImage: "mappin.circle.fill").foregroundColor(.cyan)
+                            Spacer()
+                            Button("清除") { router.end() }.font(.caption)
+                        }
+                    }
+                }
+                .card()
+
+                // 路线参数：车型、模拟速度（粘贴导入后生效）
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("路线设置").font(.headline)
+                    Picker("出行方式", selection: $router.motorcycle) {
+                        Text("摩托车").tag(true)
+                        Text("自行车 / 驾车").tag(false)
+                    }.pickerStyle(.segmented)
+                    Text("模拟速度").font(.caption).foregroundColor(.secondary)
+                    Picker("模拟速度", selection: $router.simSpeed) {
+                        Text("60 km/h").tag(60); Text("100 km/h").tag(100); Text("120 km/h").tag(120)
+                    }.pickerStyle(.segmented)
+                    Toggle("不走高速", isOn: $router.avoidHighway)
                 }
                 .card()
 
