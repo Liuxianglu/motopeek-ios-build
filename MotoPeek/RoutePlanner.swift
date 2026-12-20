@@ -638,20 +638,19 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private func motorRender(route: MotorRoute, at distance: Double) {
         let cum = route.cum
         guard cum.count == route.points.count, route.points.count >= 2 else { return }
-        // 二分定位当前点
-        var lo = 1, hi = cum.count - 1
-        while lo < hi { let mid = (lo + hi) / 2; if cum[mid] < distance { lo = mid + 1 } else { hi = mid } }
-        let i = lo
-        let p = route.points[i]
-        // 朝向：取前方 20 米的方位角
-        let aheadIdx = min(cum.count - 1, i + 3)
-        let a = route.points[aheadIdx]
-        let dLng = a.lng - p.lng
-        let dLat = a.lat - p.lat
-        let latRad = p.lat * .pi / 180
-        let eastWest = dLng * cos(latRad)
-        let headingRad = atan2(eastWest, dLat)
-        let heading = headingRad * 180 / .pi
+        // 车标位置：同 MotoNav RouteShape.at，按累计米数在折线点之间插值，
+        // 不再直接取稀疏的 route.points[i]（那是「数字顺、箭头几秒一跳」的根因）。
+        let p = route.at(distance)
+        // 朝向取前方固定 20 米的插值点：不受折线点疏密影响，长直线段也不会跳朝向。
+        let ahead = route.at(distance + 20)
+        let dLat = ahead.lat - p.lat
+        let eastWest = (ahead.lng - p.lng) * cos(p.lat * .pi / 180)
+        let heading: Double
+        if hypot(eastWest, dLat) < 1e-7 {
+            heading = myHeading          // 终点附近没有前方点了，保持上一帧朝向
+        } else {
+            heading = atan2(eastWest, dLat) * 180 / .pi
+        }
         let kmh = motorUseGPS ? motorGpsKmh : (simulationPaused ? 0 : simSpeed)
         let shownHeading = motorUseGPS ? motorGpsHeading : heading
         naviSpeedKmh = kmh

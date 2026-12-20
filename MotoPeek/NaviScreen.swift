@@ -479,7 +479,7 @@ struct PeekMotorMapView: UIViewRepresentable {
                 guard let v = (m.dequeueReusableAnnotationView(withIdentifier: "car")
                     ?? MAAnnotationView(annotation: annotation, reuseIdentifier: "car")) else { return nil }
                 v.annotation = annotation
-                v.image = Self.carImage()
+                v.image = Self.carIcon
                 v.transform = CGAffineTransform(rotationAngle: CGFloat(heading * .pi / 180))
                 carView = v
                 return v
@@ -503,7 +503,8 @@ struct PeekMotorMapView: UIViewRepresentable {
             return r
         }
 
-        private static func carImage() -> UIImage {
+        /// 车标图只生成一次：插值后车标每 0.4s 更新，别在 viewForAnnotation 里反复重绘 UIImage
+        private static let carIcon: UIImage = {
             let size = CGSize(width: 28, height: 36)
             return UIGraphicsImageRenderer(size: size).image { ctx in
                 let p = UIBezierPath()
@@ -515,7 +516,7 @@ struct PeekMotorMapView: UIViewRepresentable {
                 UIColor.systemBlue.setFill(); p.fill()
                 UIColor.white.setStroke(); p.lineWidth = 2; p.stroke()
             }
-        }
+        }()
     }
 }
 

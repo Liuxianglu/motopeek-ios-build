@@ -41,6 +41,26 @@ struct MotorRoute: Identifiable {
     var coords: [CLLocationCoordinate2D] {
         points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
     }
+
+    /// 同 MotoNav 的 RouteShape.at(progress:)：按累计米数在相邻折线点之间线性插值。
+    /// 高德摩托网页接口返回的折线点很稀疏（实测中位 41m、平均 54m、最长 383m），
+    /// 直接取 points[i] 会让车标隔 2.5 秒（长直线段甚至 7~23 秒）才跳一次，
+    /// 而剩余里程/ETA 是按连续的 distance 算的 —— 这就是「数字连续变、只有箭头
+    /// 几秒一跳」的根因，手机端与圆屏共用这一个坐标，两端一起跳。
+    /// 参考官方实现后，车标每帧（0.4s）沿折线推进约 6.7m，不再有台阶。
+    func at(_ metres: Double) -> MotorPoint {
+        guard points.count > 1 else { return points.first ?? MotorPoint(lat: 0, lng: 0) }
+        let s = min(totalMeters, max(0, metres))
+        var lo = 1, hi = points.count - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cum[mid] < s { lo = mid + 1 } else { hi = mid } }
+        let span = cum[lo] - cum[lo - 1]
+        let f = span > 0 ? min(1, max(0, (s - cum[lo - 1]) / span)) : 0
+        let a = points[lo - 1], b = points[lo]
+        return MotorPoint(lat: a.lat + (b.lat - a.lat) * f,
+                          lng: a.lng + (b.lng - a.lng) * f)
+    }
 }
 
 enum MotorRouteError: LocalizedError {
