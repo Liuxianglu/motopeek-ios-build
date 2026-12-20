@@ -57,22 +57,9 @@ void navMapPoll() {
   }
 }
 
-// 底图数据是否可画：避免导航刚激活、bulk 还没到齐时先闪「等待画面 / CRUISE 大字」。
-// 只有位姿帧已建立，且光栅/矢量地图帧与位姿帧一致（或雷达主题自带画面）才算就绪。
-uint32_t navGateSince = 0;                                // 等底图起点，超时兜底
-bool navMapDataReady() {
-  if (!inNav) { navGateSince = 0; return false; }
-  if (!mapOn) return true;                                // HUD 模式：箭头页不依赖底图，正常显示
-  if (styleIdx() == ST_DRAGON) return posAt != 0;         // 龙珠雷达不依赖光栅
-  if (mapValid && mapFrame == posFrame) return true;
-  if (rasterValid && rasterFrame == posFrame) return true;
-  // 兜底：导航激活超过 2.5 秒底图还没到（室内无网/抓图失败），放行进导航页，
-  // 否则会永远停在马里奥主页、让用户以为点导航没反应。
-  uint32_t now = millis();
-  if (!navGateSince) navGateSince = now;
-  return now - navGateSince > 2500;
-}
-
+// 恢复占位画面：导航一激活就进导航页，底图未到齐时由 NavigationPage 显示
+// 「CRUISE」等待画面。不再设 gate 把主页压住（v1.5.7 引入，是导航链路互相等待、
+// 画面隔几秒才动一下的起点，v1.5.12 回退）。
 void navMapFrame() { drawNavFrame(); }
 
 void navMapReset() {
@@ -89,7 +76,6 @@ void navMapReset() {
   rasterBackValid = false;
   mapValid = false; rasterValid = false;
   viewInit = false;
-  navGateSince = 0;
 }
 
 // #p,frameId,x*10,y*10,hdg,kmh —— 米制坐标系，frameId 与光栅/路线包头一致

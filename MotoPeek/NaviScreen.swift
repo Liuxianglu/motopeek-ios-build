@@ -392,9 +392,12 @@ struct PeekMotorMapView: UIViewRepresentable {
         m.mapType = night ? .standardNight : .standard
         m.showsUserLocation = false              // 用自己的箭头车标，避免和蓝点重影
         m.isShowTraffic = true
-        m.isZoomEnabled = false
-        m.isScrollEnabled = false
-        m.isRotateEnabled = false
+        // 同 MotoNav 导航视图：地图可拖/可缩放/可旋转。
+        // 之前三项全关，用户在导航页上下左右完全拖不动；这里放开后，
+        // updateUIView 只在首次添加车标时 setCenter 一次，不会把用户的拖动拉回。
+        m.isZoomEnabled = true
+        m.isScrollEnabled = true
+        m.isRotateEnabled = true
         m.showsCompass = false
         m.showsScale = false
         m.zoomLevel = 16.2
@@ -561,7 +564,13 @@ struct PeekNaviScreen: View {
         }
         // 导航页出现后再启动 SDK：此时 AMapNaviDriveView 已注册 data representative，
         // 手机端才有路线折线和车标（之前先 start 再弹页，只有空底图 + HUD）。
-        .onAppear { router.commitPendingStart() }
+        .onAppear {
+            router.commitPendingStart()
+            // 同 MotoNav：导航页在前台时暂停离屏截图，把主线程/高德渲染全让给
+            // 手机端导航地图与 BLE #p 位姿，车标与拖动不再"几秒一跳"。
+            MapFeeder.shared.setRenderingAvailable(false)
+        }
+        .onDisappear { MapFeeder.shared.setRenderingAvailable(true) }
         // 弹窗只挂在 PeekNavOverlay 一层：父层再挂 alert/dialog 会覆盖子层呈现。
         // showUIElements=false 时高德自带 close/more 按钮不存在，父层那套本来也用不到。
         .onChange(of: router.showNaviScreen) { now in if !now { dismiss() } }

@@ -25,6 +25,7 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     private var pending: [Data] = []          // 命令队列（导航等优先命令）
     private var routePending: [Data] = []     // 'M' type=2 真实路线（短，优先于光栅）
     private var mapPending: [Data] = []       // 'M' type=3 光栅底图
+    private var imagePending: [Data] = []     // 'B' 文字位图：低于命令/地图，不许挤占 #p
     private var coverPending: [Data] = []     // 预留低优先级队列
     private var sending = false
     private var sendTimeout: Timer?           // 防止 peripheralIsReady 回调丢失导致永久卡死
@@ -36,6 +37,15 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     /// 同 MotoNav BleBulkWriteQueue：换批时只作废同类型旧 id 的分片，
     /// 不再把整条待发队列清空（否则在途旧包与半截新包会混到固件解码器里）。
     private var lastBulkId: [Int: Int] = [:]
+
+    /// 同 MotoNav BleLink.bulkPending：还有大块地图/路线分片在排队或在途。
+    /// MapFeeder 靠它判断"上一批还没发完，别再重发整块光栅"，这是导航顺滑的关键。
+    var bulkPending: Bool { !routePending.isEmpty || !mapPending.isEmpty }
+    func bulkPending(type: Int, id: Int) -> Bool {
+        let q = type == 2 ? routePending : mapPending
+        let b = UInt8(id & 0xFF)
+        return q.contains { $0.count > 2 && $0[2] == b }
+    }
 
     override init() {
         super.init()
@@ -99,6 +109,7 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         pending.removeAll()
         routePending.removeAll()
         mapPending.removeAll()
+        imagePending.removeAll()
         coverPending.removeAll()
         lastBulkId.removeAll()
         clockTimer?.invalidate()
@@ -182,14 +193,17 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     // sending 永久卡在 true，导致除第一条外的所有命令（尤其导航）永远发不出去。
     private func pump() {
         guard connected, let ch = rxChar, let p = peripheral, !sending else { return }
-        // 优先级：导航命令 > 真实路线 > 光栅底图 > 其它
+        // 优先级：导航命令 > 真实路线 > 光栅底图 > 文字位图 > 封面
+        // 与 MotoNav 的 BleOutboundPriority 一致：#p/#e/方向串永远排在最前，
+        // 文字位图不再塞进命令队列挡住下一帧 #p（车标就不会"隔几秒挪一下"）。
         // 同时记住这条包来自哪个队列：缓冲满时要退回原队列队首，不能被塞进命令队列。
         let d: Data
-        let source: Int   // 0=pending 1=routePending 2=mapPending 3=coverPending
+        let source: Int   // 0=pending 1=routePending 2=mapPending 3=imagePending 4=coverPending
         if !pending.isEmpty { d = pending.removeFirst(); source = 0 }
         else if !routePending.isEmpty { d = routePending.removeFirst(); source = 1 }
         else if !mapPending.isEmpty { d = mapPending.removeFirst(); source = 2 }
-        else if !coverPending.isEmpty { d = coverPending.removeFirst(); source = 3 }
+        else if !imagePending.isEmpty { d = imagePending.removeFirst(); source = 3 }
+        else if !coverPending.isEmpty { d = coverPending.removeFirst(); source = 4 }
         else { return }
 
         // bulk 限速：固件 RX 环形队列只有 48 槽，CoreBluetooth 的背压保护不到显示端。
@@ -227,7 +241,8 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         switch source {
         case 1: routePending.insert(d, at: 0)
         case 2: mapPending.insert(d, at: 0)
-        case 3: coverPending.insert(d, at: 0)
+        case 3: imagePending.insert(d, at: 0)
+        case 4: coverPending.insert(d, at: 0)
         default: pending.insert(d, at: 0)
         }
     }
@@ -373,8 +388,8 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                 packets.append(pkt)
             }
         }
-        // 文字位图很短，走命令队列保证不被光栅堵住
-        pending.append(contentsOf: packets)
+        // 文字位图走独立低优先级队列：既不会被光栅堵死，也不挤占 #p 命令队列
+        imagePending.append(contentsOf: packets)
         pump()
     }
 
