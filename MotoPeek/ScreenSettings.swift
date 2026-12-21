@@ -45,10 +45,13 @@ final class ScreenSettings: ObservableObject {
     @Published var clean: Bool {
         didSet { ud.set(clean, forKey: "mp.clean"); send("#w,\(clean ? 1 : 0)") }
     }
-    // 夜间配色：0=自动(日出日落) / 1=白天 / 2=夜间 → NavBase 只要 0/1
+    // 夜间配色：0=自动(早7点前/晚5:30后) / 1=白天 / 2=夜间
     @Published var night: Int {
         didSet { ud.set(night, forKey: "mp.night"); sendNight() }
     }
+    /// 当前是否应使用夜间配色。导航页与圆屏共用这一份，自动模式随时间自动刷新。
+    @Published private(set) var isNightActive = false
+    private var nightTimer: Timer?
 
     /// 风格变化回调（地图底图需要重新按新风格截图/重绘）
     var onStyleChange: (() -> Void)?
@@ -64,6 +67,11 @@ final class ScreenSettings: ObservableObject {
         viewZoom = Self.loadBool("mp.view", false)
         clean = Self.loadBool("mp.clean", false)
         night = Self.loadInt("mp.night", 0)
+        isNightActive = isNightNow
+        // 自动模式跨过 7:00 / 17:30 时自动切换，导航页与圆屏一起变色
+        nightTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.refreshNight()
+        }
     }
 
     private static func loadInt(_ k: String, _ def: Int) -> Int {
@@ -73,11 +81,29 @@ final class ScreenSettings: ObservableObject {
         UserDefaults.standard.object(forKey: k) == nil ? def : UserDefaults.standard.bool(forKey: k)
     }
     private func send(_ s: String) { _ = ble.send(s) }
+
+    /// 自动模式：早 7 点前、晚 5:30（17:30）后使用夜间配色。
+    static func autoNight(_ date: Date = Date()) -> Bool {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        let h = c.hour ?? 12, m = c.minute ?? 0
+        return h < 7 || h > 17 || (h == 17 && m >= 30)
+    }
+    var isNightNow: Bool { night == 2 || (night == 0 && Self.autoNight()) }
+
     private func sendNight() {
-        // 0=自动：早 6 点前 / 晚 7 点后算夜间
-        let hour = Calendar.current.component(.hour, from: Date())
-        let on = night == 2 || (night == 0 && (hour < 6 || hour >= 19))
-        send("#n,\(on ? 1 : 0)")
+        // v1.0.38：固件 #n 的语义是 0=自动 / 1=白天 / 2=夜间（见 Protocol.h），
+        // 之前误把「算好的 0/1」当模式发出去，固件把 1 当白天、0 当自动，
+        // 设置项与圆屏实际配色长期对不上。现在直接发模式，固件按同一规则自算自动。
+        isNightActive = isNightNow
+        send("#n,\(night)")
+    }
+
+    /// 自动模式随时间跨过阈值时刷新导航页，并让固件按当前时间重算一次。
+    private func refreshNight() {
+        let on = isNightNow
+        guard on != isNightActive else { return }
+        isNightActive = on
+        send("#n,\(night)")
     }
 
     /// 连接建立后全量补发，保证固件重连/换机后设置不丢
@@ -99,7 +125,7 @@ final class ScreenSettings: ObservableObject {
     ]
     var styleName: String { ScreenSettings.styleNames[style] }
     var leadName: String { lead == 0 ? "关闭" : String(format: "%.1f秒", Double(lead) / 1000) }
-    var nightName: String { ["自动（日出日落）", "白天", "夜间"][night] }
+    var nightName: String { ["自动（早7点前·晚5:30后）", "白天", "夜间"][night] }
 }
 
 // ============================================================================
@@ -148,7 +174,7 @@ struct ScreenSettingsView: View {
                         toggleRow("清爽模式", desc: "隐藏电子眼等辅助提示，让导航画面更简洁。", isOn: $s.clean)
 
                         Divider()
-                        settingHeader("夜间配色", desc: "自动按时段切换；早 6 点前、晚 7 点后使用夜间配色。")
+                        settingHeader("夜间配色", desc: "自动按时段切换；早 7 点前、晚 5:30 后使用夜间配色。")
                         segmented(["自动", "白天", "夜间"], index: Binding(
                             get: { s.night }, set: { s.night = $0 }
                         ))

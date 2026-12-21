@@ -97,6 +97,13 @@ static void copyTo(char *dst, int cap, const char *src) {
   strncpy(dst, src, cap - 1);
   dst[cap - 1] = 0;
 }
+// v1.5.18 自动夜间规则与 App 设置一致：早 7 点前、晚 5:30(17:30) 后使用夜间配色。
+// clk.time 为 "HH:MM"，必须同时看时与分，不能只 atoi 出小时。
+static bool autoNightNow() {
+  int hh = atoi(clk.time), mm = 0;
+  if (const char *colon = strchr(clk.time, ':')) mm = atoi(colon + 1);
+  return clk.synced && (hh < 7 || hh > 17 || (hh == 17 && mm >= 30));
+}
 static inline int navHex(char c) {
   if (c >= '0' && c <= '9') return c - '0';
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -122,7 +129,11 @@ static void handleCommand(const char *line) {
   if (!strcmp(f[0], "#TIME") && n >= 2) {                         // 时间同步
     copyTo(clk.time, sizeof(clk.time), f[1]);
     if (n >= 3) copyTo(clk.date, sizeof(clk.date), f[2]);
-    clk.synced = true; clk.syncedAt = millis(); app.dirty = true; return;
+    clk.synced = true; clk.syncedAt = millis(); app.dirty = true;
+    // v1.5.18：首次拿到时间后，自动夜间模式要按当前时刻重算一次
+    // （pushAll 发的 #n,0 早于 #TIME，那时 clk.time 还是 "--:--"）。
+    if (navcfg.night == 0) navMapSetNight(autoNightNow());
+    return;
   }
   if (!strcmp(f[0], "#Z") && n >= 3) {                            // 音乐状态
     music.have = atoi(f[1]) != 0;
@@ -336,7 +347,7 @@ static void handleCommand(const char *line) {
   }
   if (!strcmp(f[0], "#n") && n >= 2) {                       // 夜间配色 0自动 1白天 2夜间
     navcfg.night = constrain(atoi(f[1]), 0, 2);
-    bool night = navcfg.night == 2 || (navcfg.night == 0 && (atoi(clk.time) < 6 || atoi(clk.time) >= 19));
+    bool night = navcfg.night == 2 || (navcfg.night == 0 && autoNightNow());
     navMapSetNight(night); navcfgSave(); nav.dirty = true; return;
   }
   // NAV HUD 模式：#m,0/1 —— 0 关掉地图回大箭头页，1 开地图

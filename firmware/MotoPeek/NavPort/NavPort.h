@@ -107,7 +107,10 @@ void navMapSetPose(int frame, int xdm, int ydm, int hdg, int kmh) {
   if (routeN > 1 && routeFrame != frame) routeFrame = frame;
   if (ghostN > 1 && ghostFrame != frame) ghostFrame = frame;
   if (mapValid && mapFrame != frame) mapValid = false;
-  if (rasterValid && rasterFrame != frame) rasterValid = false;
+  // v1.5.18：不再因位姿帧号不一致就清掉 rasterValid。新块是在备用缓冲解码、
+  // 成功后才 installDecodedRaster 交换的，front 缓冲始终是完整可画的一块；
+  // 这里一清，换块期间 MapFrame 就退化成 fillScreen(C_BLOCK) 纯白底图，
+  // 直到新块解码完「闪一下」才恢复。跨行程清理由 navMapReset()/navMapSetTheme() 负责。
   posX = xdm / 10.0f;
   posY = ydm / 10.0f;
   posHdg = hdg;

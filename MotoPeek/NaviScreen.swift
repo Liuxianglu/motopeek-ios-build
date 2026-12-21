@@ -107,7 +107,8 @@ struct PeekNavOverlay: View {
     let night: Bool
     let onOverview: () -> Void
     let onMute: () -> Void
-    let onNight: () -> Void
+    let nightMode: Int                 // v1.0.38：0自动 / 1白天 / 2夜间，与圆屏设置共用
+    let onNight: (Int) -> Void
     let onSettings: () -> Void          // 收起 HUD，导航继续（同 MotoNav）
     let onEnd: () -> Void
     let onPause: () -> Void
@@ -259,8 +260,10 @@ struct PeekNavOverlay: View {
                 barButton(muted ? "取消静音" : "静音",
                           systemImage: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                           action: onMute)
-                barButton(night ? "白天" : "夜间",
-                          systemImage: night ? "moon.fill" : "moon", action: onNight)
+                // v1.0.38：导航页原来只有「夜间/白天」两态，点了还会把设置
+                // 直接改成手动值，丢掉自动选项。现在与设置共用同一份 night 模式，
+                // 自动按早7点前/晚5:30后切换，圆屏与手机地图同步变色。
+                barNightMenu(mode: nightMode, onSelect: onNight)
                 barButton("更多", systemImage: "ellipsis") { showMore = true }
             }
             endButton
@@ -284,6 +287,30 @@ struct PeekNavOverlay: View {
             VStack(spacing: 3) {
                 Image(systemName: systemImage).font(.body)
                 Text(title).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 夜间三态菜单：自动 / 白天 / 夜间，样式与 barButton 一致
+    private func barNightMenu(mode: Int, onSelect: @escaping (Int) -> Void) -> some View {
+        let names = ["自动", "白天", "夜间"]
+        let icons = ["moon", "sun.max", "moon.fill"]
+        return Menu {
+            ForEach(0..<3, id: \.self) { i in
+                Button {
+                    onSelect(i)
+                } label: {
+                    if mode == i { Label(names[i], systemImage: "checkmark") }
+                    else { Text(names[i]) }
+                }
+            }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icons[max(0, min(2, mode))]).font(.body)
+                Text(names[max(0, min(2, mode))]).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
@@ -555,13 +582,12 @@ struct PeekNaviScreen: View {
     @ObservedObject var settings = ScreenSettings.shared
     @StateObject private var drive = PeekDriveController()
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @State private var panelHeights = PeekPanelHeights()
     @State private var motorOverview = false      // v1.0.36 摩托页全览／跟随
 
-    private var nightMap: Bool {
-        settings.night == 2 || (settings.night == 0 && colorScheme == .dark)
-    }
+    // v1.0.38：与圆屏设置共用 ScreenSettings.isNightActive（自动=早7点前/晚5:30后），
+    // 不再用系统 colorScheme 另算一套，导航页与设置里的自动日夜真正联动。
+    private var nightMap: Bool { settings.isNightActive }
 
     var body: some View {
         GeometryReader { geo in
@@ -583,12 +609,13 @@ struct PeekNaviScreen: View {
                 }
 
                 PeekNavOverlay(readout: readout, muted: router.voiceMuted, night: nightMap,
+                               nightMode: settings.night,
                                onOverview: {
                                    if router.motorNavigating { motorOverview.toggle() }
                                    else { drive.toggleOverview() }
                                },
                                onMute: { router.voiceMuted.toggle() },
-                               onNight: { settings.night = nightMap ? 1 : 2 },
+                               onNight: { settings.night = $0 },
                                onSettings: hideOverlay,   // 同 MotoNav：只收起 HUD，导航继续
                                onEnd: exitNavi,
                                onPause: { router.toggleSimulationPause() },

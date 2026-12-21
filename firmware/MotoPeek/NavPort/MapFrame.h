@@ -41,7 +41,12 @@ void drawMapFrame() {
   const bool dragon = styleIdx() == ST_DRAGON;
   bool vecOK = !dragon && mapValid && mapFrame == posFrame;
   bool rasOK = !dragon && rasterValid && rasterFrame == posFrame;
-  bool useRaster = rasOK && (!vecOK || rasterAt >= vectorAt);   // v2.5 两种都有时用最新收到的
+  // v1.5.18：rasterValid 只是标志位，换块空窗期 front 缓冲仍是完整可画的一块。
+  // 只要缓冲有效就继续采样画光栅，不再退化成整屏 fillScreen(C_BLOCK) 纯白底图，
+  // 也不会出现「白底一两秒、屏幕闪一下新底图才出来」。installDecodedRaster
+  // 交换 front/back 后自然过渡到新块。两种地图都有时仍用最新收到的那份。
+  bool useRaster = (rasterBuf && rasW > 0 && rasH > 0) &&
+                   (rasOK || (!vecOK || rasterAt >= vectorAt));
   // 图片地图每像素 2 米，放太大会显得粗糙，所以最大放大倍数小一些
   float targetS = constrain(0.85f - posKmh * 0.006f, 0.38f, useRaster ? 0.6f : 0.85f);
   viewScale += (targetS - viewScale) * (1.0f - expf(-vdt / 1.2f));   // v3.7 缩放也按时间平滑

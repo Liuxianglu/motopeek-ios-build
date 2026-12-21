@@ -149,11 +149,21 @@ final class BleLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             maxWrite = min(p.maximumWriteValueLength(for: .withoutResponse),
                            p.maximumWriteValueLength(for: .withResponse), 500)
             sending = false
+            // v1.0.38：时间优先发，且首连后短间隔补发多次。刷完固件第一次开机时
+            // 固件 BLE RX / 开机动画尚未完全就绪，只发一次 #TIME 很容易丢，
+            // 之后要等 60s 定时才补 —— 用户反馈「要再开关机一次时间才显示」。
+            // 现在 0 / 0.6s / 2s 各发一次，并把定时同步缩到 30s。
+            syncClock()
             ScreenSettings.shared.pushAll()      // 主题 / 夜间 / 预判 / 清爽
             MapFeeder.shared.resendAll()         // 圆屏可能重启过：光栅与路线补发
-            syncClock()
             pump()
-            clockTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            for delay in [0.6, 2.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.syncClock()
+                }
+            }
+            clockTimer?.invalidate()
+            clockTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 self?.syncClock()
             }
         }

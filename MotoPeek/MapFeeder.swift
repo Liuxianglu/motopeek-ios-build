@@ -176,11 +176,18 @@ final class MapFeeder: ObservableObject {
         // 常常还没换好就跑出覆盖。按车速提前换块，高速时把触发距离压到 350m。
         let lead = min(300.0, max(0, Double(kmh)) * 2.5)
         let refresh = max(350.0, REFRESH - lead)
-        let distanceRefresh = distance > refresh
+        // v1.0.38：把「截图」与「整包发送/解码」解耦。旧实现必须等上一块 K 回执
+        // （awaitingConfirm）结束才允许截下一块，截图 5~15s + 分片解码数秒串行叠加，
+        // 车标跑出旧块覆盖后固件就 fillScreen(C_BLOCK) 白底，直到新块解码完才
+        // 「闪一下」换上 —— 正是用户反馈的衔接卡顿与纯白底图。
+        // 现在在上一块仍在传输/解码时就按更早阈值预截下一块，结果暂存 stagedUpgrade，
+        // K 回执一到达立即推送，衔接不再有白底空窗。stagedUpgrade==nil 防止重复预截。
+        let prefetch = max(220.0, refresh * 0.55)
+        let distanceRefresh = distance > prefetch
         let needsMap = !haveChunk || distanceRefresh || chunkStyle != ScreenSettings.shared.navTheme
         // 同 MotoNav：上一批 bulk 还没发完就不再排下一批，避免截图/重发包叠加把主线程与链路压死。
         // v1.0.36 失败冷却 6s → 2s：截图被抢占/取消后要尽快重试，否则中途底图空白拉得很长。
-        guard needsMap, !fetching, !awaitingConfirm, !ble.bulkPending,
+        guard needsMap, !fetching, stagedUpgrade == nil, !ble.bulkPending,
               Date().timeIntervalSince(lastFetchFail) > 2,
               UIApplication.shared.applicationState == .active else { return }
         let a = bearing * .pi / 180
@@ -197,15 +204,13 @@ final class MapFeeder: ObservableObject {
         workToken.cancel()
         workToken = token
         let style = ScreenSettings.shared.navTheme
-        // 移动中跳过建筑提取：建筑要连截 6 张 600 图并逐像素比对，全在主线程跑，
-        // 会把高德导航视图的车标回调拖到约 3 秒一次（手机+圆屏一起卡）。
-        // 高速移动时建筑也看不清，只截一张基础底图；停车/低速时再补建筑轮廓。
-        let movingFast = (pose?.kmh ?? 0) >= 15
-        // v1.0.34：原版(style 0) 的立体楼块靠 4..7 屋顶类别，行进中也必须提取，
-        // 否则模拟导航一路只有扁平路网（用户要的「俯视角度 + 建筑」就出不来）。
-        // 其它主题仍保持高速跳过建筑提取的性能策略；原版加上 shouldYield，
-        // 新块请求一起旧任务立刻让出，避免连截 4 张 600 图霸占主线程。
-        let buildings = AmapCapturePolicy.supportsBuildings(style) && (!movingFast || style == 0)
+        // v1.0.38：建筑不再因车速被跳过。旧逻辑高速（>=15km/h）时除原版外
+        // 一律 includeBuildings=false，于是同一段导航里有的块带 4..7 屋顶类别、
+        // 有的块只有路网，圆屏建筑「有时候有有时候没有」，切换瞬间配色与立体
+        // 效果还会整屏跳变（用户看到的闪一下）。现在每块都走同一条
+        // 道路+建筑一次成包链路，配合预截让建筑提取与上一块解码并行；
+        // shouldYield 仍能在新块请求到来时让出主线程，不会霸占渲染。
+        let buildings = AmapCapturePolicy.supportsBuildings(style)
         status = "光栅底图：正在准备 1200×1200（2 米/像素）"
         let view = pose.map { BuildingView(x: $0.x, y: $0.y, bearing: lastBearing, radius: 1200) }
         worker.async { [weak self] in
