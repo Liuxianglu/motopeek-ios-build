@@ -231,11 +231,18 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   } else {
     for (int i = 0; i < 16; i++) RM.pal[i] = C_BLOCK;
     RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
-    // v1.5.13 屋顶/轮廓与地面拉开对比：参考图是清晰蓝灰立体楼块，
-    // 原来的 64/112 太接近浅色地面，抬升后仍糊成一片。仅影响原版等分类底图主题，
-    // 罪恶都市(1~3) 下面会被 GameMapStyle::palette 覆盖，不受影响。
-    RM.pal[4] = blendF(C_BLOCK,C_ROADM,88);   // 俯视屋顶
-    RM.pal[5] = blendF(C_BLOCK,C_ROADM,148);  // 屋顶轮廓
+    // v1.5.19 双屏模拟器自查发现：原版 pal[4] 由 C_BLOCK+C_ROADM 混色得到的是中性灰，
+    // 抬升算法只搬像素不改色，所以楼群永远是灰白 —— 与用户参考图的蓝灰立体楼不符。
+    // 这里直接给原版一套蓝灰屋顶/轮廓（地面、道路、绿地、水面配色不变）；
+    // 侧面 RM.wall 由 pal[4] 压暗得到，自动变成深蓝灰，远近明暗渐变照旧。
+    // 罪恶都市(1~3) 仍由 GameMapStyle::palette 覆盖，不受影响。
+    if (themeIdx == 0) {
+      RM.pal[4] = nightOn ? 0x5C16 : 0x7D19;   // 屋顶：蓝灰（夜/日）
+      RM.pal[5] = nightOn ? 0x7D3A : 0xA63C;   // 屋顶轮廓：较亮蓝灰
+    } else {
+      RM.pal[4] = blendF(C_BLOCK,C_ROADM,88);
+      RM.pal[5] = blendF(C_BLOCK,C_ROADM,148);
+    }
     if (themeIdx >= 1 && themeIdx <= 3) { const auto p=GameMapStyle::palette(themeIdx,nightOn); RM.pal[4]=p.roof; RM.pal[5]=p.outline; }
     RM.pal[6] = RM.pal[4]; RM.pal[7] = RM.pal[5]; // 保留原绿地类别的屋顶
   }
