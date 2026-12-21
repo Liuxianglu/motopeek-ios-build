@@ -30,11 +30,11 @@ void drawMapFrame() {
   float vdt = lastViewAt ? (t - lastViewAt) / 1000.0f : 0.05f;
   lastViewAt = t;
   if (vdt > 0.25f) vdt = 0.25f;
-  // v1.5.13 用户明确「箭头朝向不变，旋转底图就可以」：车标固定朝上，朝向变化完全
-  // 由 cs/sn 带着整张底图 + 路线一起转来表达。起步/转弯时把追随再调紧一点
-  // （0.22s → 0.12s，每帧上限 3.5° → 9°），否则前几秒底图像是没转、看着像箭头卡住。
-  float hstep = dh * (1.0f - expf(-vdt / 0.12f));
-  float hmax = fminf(180.0f * vdt, 9.0f);
+  // 车标固定朝上，朝向变化由 cs/sn 带着底图 + 路线一起转表达（v1.5.13 用户指定）。
+  // v1.5.14 回调灵敏度：v1.5.13 调到 0.12s / 9° 后用户反馈「底图旋转太灵敏」，
+  // 收敛到 0.18s / 5°（原版 0.22s / 3.5°），转弯跟得上但不甩画面。
+  float hstep = dh * (1.0f - expf(-vdt / 0.18f));
+  float hmax = fminf(100.0f * vdt, 5.0f);
   if (hstep > hmax) hstep = hmax;
   if (hstep < -hmax) hstep = -hmax;
   viewHdg += hstep;

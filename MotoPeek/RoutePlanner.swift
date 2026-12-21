@@ -188,6 +188,8 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     // MARK: - 网页摩托路线（真·摩托方案，走坐标轨迹播放，绕开 SDK 驾车算路）
     private var motorRoutes: [MotorRoute] = []     // 网页抓到的摩托方案，与 routeOptions 一一对应
     private var motorTimer: Timer?                 // 轨迹播放定时器
+    // v1.0.35：手机车标 0.06s 高频插值，BLE #p 仍 0.35s 一次（圆屏固件自己连续推算）。
+    private var lastMotorBleAt = Date.distantPast
     private var motorProgress = 0.0                // 已走米数
     private var motorStepIndex = 0                 // 当前所在分段
     private var motorCum: [Double] = []
@@ -597,6 +599,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         motorStepIndex = 0
         motorArrived = false
         motorLastTick = Date()
+        lastMotorBleAt = .distantPast        // 首帧立刻把车标 + #p 推给两端
         motorLastDir = ""; motorRoadSent = ""; motorFooterSent = ""
         // 清掉上一程 SDK 导航残留的外推锚点：否则即使 tickFn 不再发位姿，
         // 旧的 poseAnchor 也可能在其它路径把圆屏车标带偏。摩托位姿只认路线插值点。
@@ -626,8 +629,11 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         _ = MapFeeder.shared.onRoute(key: "motor-\(route.id.uuidString)", coords: route.coords)
         MapFeeder.shared.start()
         motorRender(route: route, at: 0)
-        // 0.4s 一帧即可：圆屏固件自身按车速做连续位姿预测，BLE 命令少一半更稳。
-        let interval = 0.4
+        // v1.0.35：手机车标原本 0.4s 才换一个坐标，看着就是「一帧一帧往前蹦」。
+        // 这里把位姿推进提到 0.06s（约 16Hz），手机地图连续移动；
+        // BLE #p 在 motorRender 里仍按 0.35s 节流，圆屏固件继续靠 predictPose 推算，
+        // 不增加链路负担，也避免重发把 #p 挤掉。
+        let interval = 0.06
         motorTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self = self, self.motorGeneration == gen, self.navigating, !self.simulationPaused else { return }
             if self.motorUseGPS { return }   // 真·摩托导航由系统定位推进，Timer 只服务模拟
@@ -665,7 +671,15 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         naviSpeedKmh = kmh
         myHeading = shownHeading
         myCoord = CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng)
-        MapFeeder.shared.onLocation(lat: p.lat, lng: p.lng, bearing: shownHeading, kmh: kmh)
+        // v1.0.35：手机车标每 0.06s 换一个插值坐标（连续向前）；BLE 位姿/指令仍
+        // 0.35s 一次。圆屏固件本来就用 predictPose 按车速连续推算，发太密只会
+        // 让大包重发挤掉 #p；这里的节流把「手机丝滑」和「圆屏稳定」解耦。
+        let bleNow = Date()
+        let sendBle = bleNow.timeIntervalSince(lastMotorBleAt) >= 0.35
+        if sendBle {
+            lastMotorBleAt = bleNow
+            MapFeeder.shared.onLocation(lat: p.lat, lng: p.lng, bearing: shownHeading, kmh: kmh)
+        }
 
         // 当前分段与转向距离
         while motorStepIndex < route.steps.count - 1, distance + 2 >= cum[min(route.steps[motorStepIndex].end, cum.count - 1)] {
@@ -715,23 +729,26 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         let hm = etaText.split(separator: ":").map { Int($0) ?? 0 }
         var hhmm = 0
         if hm.count >= 2 { hhmm = hm[0] * 100 + hm[1] }
-        ble.send("#v,\(kmh)")
-        let guide = "\(dir),\(dist)"
-        if guide != motorLastDir { motorLastDir = guide; ble.send(guide) }
-        let trip = "#e,\(remain),\(hhmm),\(route.lights)"
-        if trip != lastTrip { lastTrip = trip; ble.send(trip) }
-        if naviInstruction != motorRoadSent {
-            motorRoadSent = naviInstruction
-            if let img = TextImage.render(String(naviInstruction.prefix(160)), maxW: 290, size: 26, minSize: 18) {
-                ble.sendImage(slot: 0, w: img.w, h: img.h, data: img.data)
+        // TextImage.render 很贵（要生成位图），高频帧绝不能跑；整块 BLE 指令跟 #p 同频。
+        if sendBle {
+            ble.send("#v,\(kmh)")
+            let guide = "\(dir),\(dist)"
+            if guide != motorLastDir { motorLastDir = guide; ble.send(guide) }
+            let trip = "#e,\(remain),\(hhmm),\(route.lights)"
+            if trip != lastTrip { lastTrip = trip; ble.send(trip) }
+            if naviInstruction != motorRoadSent {
+                motorRoadSent = naviInstruction
+                if let img = TextImage.render(String(naviInstruction.prefix(160)), maxW: 290, size: 26, minSize: 18) {
+                    ble.sendImage(slot: 0, w: img.w, h: img.h, data: img.data)
+                }
             }
-        }
-        let footer = String(format: "%@ · %02d:%02d到达 · %d个红绿灯",
-                            remainLabel, hhmm / 100, hhmm % 100, route.lights)
-        if footer != motorFooterSent {
-            motorFooterSent = footer
-            if let img = TextImage.render(footer, maxW: 240, size: 19, minSize: 15) {
-                ble.sendImage(slot: 1, w: img.w, h: img.h, data: img.data)
+            let footer = String(format: "%@ · %02d:%02d到达 · %d个红绿灯",
+                                remainLabel, hhmm / 100, hhmm % 100, route.lights)
+            if footer != motorFooterSent {
+                motorFooterSent = footer
+                if let img = TextImage.render(footer, maxW: 240, size: 19, minSize: 15) {
+                    ble.sendImage(slot: 1, w: img.w, h: img.h, data: img.data)
+                }
             }
         }
     }
