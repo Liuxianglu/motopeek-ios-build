@@ -424,6 +424,12 @@ struct PeekMotorMapView: UIViewRepresentable {
             c.overview = overview
             if overview {
                 m.showOverlays(m.overlays ?? [], edgePadding: UIEdgeInsets(top: 60, left: 30, bottom: 90, right: 30), animated: true)
+            } else {
+                // v1.0.37 切回跟随必须把缩放级别恢复到导航级别。
+                // 全览时 showOverlays 会把 zoomLevel 缩到能容纳整条路线（约 10~14），
+                // 而下面 setCenter 只挪中心、不改 zoom —— 只写 setCenter 就会出现
+                // 「按钮变成跟随了，但画面还是全览那个缩小视野」。
+                m.zoomLevel = 16.2
             }
         }
         let coords = router.mapCoords
@@ -455,7 +461,9 @@ struct PeekMotorMapView: UIViewRepresentable {
                 c.destination.title = "目的地"
                 m.addAnnotation(c.destination)
             }
-            if coords.count >= 2 {
+            // 仅全览态才把整条路线收入视野：跟随态下刷新路线不应把已放大的
+            // 导航视野又缩回全览（否则同样会「变成跟随但画面没放大」）。
+            if overview, coords.count >= 2 {
                 m.showOverlays(m.overlays ?? [], edgePadding: UIEdgeInsets(top: 60, left: 30, bottom: 90, right: 30), animated: false)
             }
         }
