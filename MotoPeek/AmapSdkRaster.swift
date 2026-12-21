@@ -36,8 +36,11 @@ enum AmapSdkRaster {
                 return sampled
             } catch {
                 MapPipelineTrace.event("tile-failed", ["job": job, "size": n, "seconds": Date().timeIntervalSince(started), "error": error.localizedDescription])
-                // Enqueue cancellation before releasing the lease; a stale job never cancels the next one.
-                DispatchQueue.main.async { AmapCaptureHost.shared.cancel() }
+                // v1.0.36：不再异步调用 AmapCaptureHost.shared.cancel()。旧任务被
+                // workToken.cancel() 取消时，这条异步 cancel 常常排在新块 capture 之后执行，
+                // 会把刚建立的新 pending 一起 finish 掉（换块截图又失败）。
+                // 现在 AmapCaptureHost.capture 是抢占式的：新请求自己会终结旧 pending，
+                // 旧任务的 snapshot 回调也会因 serial 变化被 guard 挡住，无需这里补刀。
                 throw error
             }
         }

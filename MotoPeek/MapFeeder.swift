@@ -20,10 +20,12 @@ final class MapFeeder: ObservableObject {
     static let TYPE_RASTER = 3
 
     private let HALF = 1200.0              // 光栅块半边长（米），整块 2400×2400 m
-    private let REFRESH = 650.0            // 离块中心超过这个距离就准备下一块
+    private let REFRESH = 650.0            // 离块中心超过这个距离就准备下一块（基准）
     private let AHEAD = 450.0              // 新块中心往前偏移
     private let RESEND = 8.0               // 路线未确认时重发间隔
-    private let CONFIRM_TIMEOUT = 20.0     // 光栅 K 回执最长等待
+    // v1.0.36：20 秒太长 —— 120km/h 下 20 秒能跑 667m，足以冲出新块覆盖范围；
+    // 回执丢失或 stagedUpgrade 暂存时要尽快放行，否则导航中途底图一直出不来。
+    private let CONFIRM_TIMEOUT = 6.0      // 光栅 K 回执最长等待
     private let worker = DispatchQueue(label: "motopeek.raster", qos: .userInitiated)
 
     @Published private(set) var status = "光栅底图：导航/巡航时自动准备"
@@ -169,11 +171,17 @@ final class MapFeeder: ObservableObject {
         // 「模拟导航到后面只有蓝色折线、底图一片白色」。真正的卡顿根因是折线点
         // 稀疏（已用 MotorRoute.at 插值修掉），与换块无关，因此恢复 MotoNav 的
         // 覆盖策略：离块中心超过 REFRESH 就准备下一块，并保留 bulkPending 门控防叠加。
-        let distanceRefresh = distance > REFRESH
+        // v1.0.36：块中心前方只有 HALF+AHEAD=1650m，截图(5~15s)+BLE 整块传输+
+        // 固件分片解码合计可能十几秒；120km/h 下固定 650m 只剩约 30 秒余量，
+        // 常常还没换好就跑出覆盖。按车速提前换块，高速时把触发距离压到 350m。
+        let lead = min(300.0, max(0, Double(kmh)) * 2.5)
+        let refresh = max(350.0, REFRESH - lead)
+        let distanceRefresh = distance > refresh
         let needsMap = !haveChunk || distanceRefresh || chunkStyle != ScreenSettings.shared.navTheme
         // 同 MotoNav：上一批 bulk 还没发完就不再排下一批，避免截图/重发包叠加把主线程与链路压死。
+        // v1.0.36 失败冷却 6s → 2s：截图被抢占/取消后要尽快重试，否则中途底图空白拉得很长。
         guard needsMap, !fetching, !awaitingConfirm, !ble.bulkPending,
-              Date().timeIntervalSince(lastFetchFail) > 6,
+              Date().timeIntervalSince(lastFetchFail) > 2,
               UIApplication.shared.applicationState == .active else { return }
         let a = bearing * .pi / 180
         let ahead = kmh > 5 ? AHEAD : 0

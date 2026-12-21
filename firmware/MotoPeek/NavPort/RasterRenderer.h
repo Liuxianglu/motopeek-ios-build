@@ -252,7 +252,9 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   if (styleIdx() == 1 && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);
     // 按方形像素的面积覆盖率过渡，斜边的支撑范围自然扩展到约 1.414 像素。
-    RM.viceGain = (int32_t)(sc * rasMpp * (65536.0f / (127.0f * 1.5f)));
+    // v1.5.17 轮廓锐化：软化系数 1.5 → 1.2，街区/路网边缘更干净利落，
+    // 罪恶都市底图不再是一团糊在一起的色块；仍保持 2D 风格，不做立体楼块。
+    RM.viceGain = (int32_t)(sc * rasMpp * (65536.0f / (127.0f * 1.2f)));
     RM.viceRotation = (int)lroundf(atan2f(sn, cs) * (32.0f / PI));
     parallelRows(rasterViceRows, (int)(CX - 213), (int)(CX + 213));
   } else {

@@ -53,14 +53,16 @@ constexpr uint32_t dim(uint32_t c,int k) { return (((c>>16)*k/100)<<16)|((((c>>8
 struct Palette { uint16_t base,road,roof,outline,water,park,route,routeOutline,visited,visitedOutline,player,destination,ring,ringDone,ringLeft; };
 inline Palette palette(int theme,bool night) {
  const int k=night?(theme==1?45:75):100;
- const uint32_t base=theme==1?0xE6E5E2:theme==2?0x252628:0x0D101A;
- const uint32_t road=theme==1?0x101012:theme==2?0xA6A8A8:0x285F60;
+ // v1.5.17 罪恶都市(theme 1) 底图层次优化：街区底色更亮净、道路更深，
+ // 与路网/绿地的对比拉开，配合 viceGain 锐化后色块边界更清楚（仍是 2D）。
+ const uint32_t base=theme==1?0xF2F1EC:theme==2?0x252628:0x0D101A;
+ const uint32_t road=theme==1?0x0B0B0E:theme==2?0xA6A8A8:0x285F60;
  const uint32_t roof=theme==1?0xCECECA:theme==2?0x36383A:0x111522;
  const uint32_t outline=theme==1?0x929490:theme==2?0x505255:0x686574;
  const uint32_t route=theme==1?0xE65AB8:theme==2?0xA45CFF:0xF4F6B0;
  return {rgb(dim(base,k)),rgb(dim(road,k)),rgb(dim(roof,k)),rgb(dim(outline,k)),
- rgb(dim(theme==1?0x8DBAEA:theme==2?0x42535E:0x101D37,k)),
- rgb(dim(theme==1?0x3F826A:theme==2?0x3F5149:0x102D2E,k)),
+ rgb(dim(theme==1?0x7FB6F0:theme==2?0x42535E:0x101D37,k)),   // 罪恶都市水域更清透
+ rgb(dim(theme==1?0x3F9A72:theme==2?0x3F5149:0x102D2E,k)),   // 绿地更鲜明，和街区区分开
  rgb(route),rgb(0x28202E),rgb(theme==1?0x817785:theme==2?0x51495D:0x204447),rgb(theme==3?0x10292C:0x36343E),
  rgb(theme==3?0x72F5AC:0xFFFFFF),rgb(theme==1?0xFF72C2:theme==2?0xA45CFF:0xF4F6B0),
  rgb(theme==1?0xC64D9E:theme==2?0x515257:0x42CBD0),rgb(theme==3?0x42CBD0:route),rgb(theme==3?0x163A3C:0x38283B)};

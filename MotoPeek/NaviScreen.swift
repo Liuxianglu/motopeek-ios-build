@@ -249,6 +249,10 @@ struct PeekNavOverlay: View {
                     Text("km/h").font(.caption2).foregroundColor(PeekHud.sub)
                 }
                 .frame(minWidth: 48)
+                // v1.0.36：模拟导航时直接点速度数字即可循环 60/100/120 km/h，
+                // 不用再进「更多」菜单（用户反馈 120km/h 点了没反应）。
+                .contentShape(Rectangle())
+                .onTapGesture { if readout.simulation { onCycleSpeed() } }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("当前时速 \(max(0, readout.speed)) 公里每小时")
                 barButton("全览／跟随", systemImage: "map", action: onOverview)
@@ -386,6 +390,9 @@ struct PeekMotorMapView: UIViewRepresentable {
     @ObservedObject var router: RoutePlanner
     let night: Bool
     let heading: Double
+    // v1.0.36：摩托导航页的「全览／跟随」之前绑在高德 AMapNaviDriveView 上，
+    // 而摩托页根本没创建那个视图（drive.view == nil），按钮点了完全空转。
+    let overview: Bool
 
     func makeUIView(context: Context) -> MAMapView {
         let m = MAMapView(frame: .zero)
@@ -407,6 +414,18 @@ struct PeekMotorMapView: UIViewRepresentable {
 
     func updateUIView(_ m: MAMapView, context: Context) {
         let c = context.coordinator
+        // v1.0.36：夜间切换之前只在 makeUIView 设一次 mapType，之后点「夜间/白天」
+        // settings.night 变了、SwiftUI 重算 night，但地图样式永远不跟着换 —— 按钮看似无效。
+        let wanted: MAMapType = night ? .standardNight : .standard
+        if m.mapType != wanted { m.mapType = wanted }
+        // 全览模式：一次性把整条路线收入视野，且不再每帧把中心拉回车标。
+        // 切回跟随时恢复 setCenter。用 coordinator 记住状态，避免每帧重复 showOverlays。
+        if overview != c.overview {
+            c.overview = overview
+            if overview {
+                m.showOverlays(m.overlays ?? [], edgePadding: UIEdgeInsets(top: 60, left: 30, bottom: 90, right: 30), animated: true)
+            }
+        }
         let coords = router.mapCoords
         // 关键：不能用整条路线拼字符串当 key —— 摩托路线几千个点，每帧拼一次会卡死主线程，
         // 连带 BLE 的 #p 位姿发不出去，圆屏车标也跟着几秒才动一下（两端同时卡的根因）。
@@ -451,7 +470,8 @@ struct PeekMotorMapView: UIViewRepresentable {
                 c.carAdded = true
             }
             m.addAnnotation(c.car)
-            m.setCenter(pos, animated: false)      // 视口跟着箭头走（北朝上，不转地图）
+            // 全览时不能每帧 setCenter，否则刚缩放好的全览视野立刻被拉回车标。
+            if !overview { m.setCenter(pos, animated: false) }   // 视口跟着箭头走（北朝上，不转地图）
         }
         c.heading = heading
         // 北朝上地图：箭头按地理航向旋转，转弯时指向随之变化
@@ -464,6 +484,7 @@ struct PeekMotorMapView: UIViewRepresentable {
         var routeKey = ""
         var carAdded = false
         var heading = 0.0
+        var overview = false                       // v1.0.36 全览／跟随状态
         weak var carView: MAAnnotationView?
         let car = MAPointAnnotation()
         let destination = MAPointAnnotation()
@@ -528,6 +549,7 @@ struct PeekNaviScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var panelHeights = PeekPanelHeights()
+    @State private var motorOverview = false      // v1.0.36 摩托页全览／跟随
 
     private var nightMap: Bool {
         settings.night == 2 || (settings.night == 0 && colorScheme == .dark)
@@ -539,7 +561,8 @@ struct PeekNaviScreen: View {
                 Group {
                     if router.motorNavigating {
                         // 摩托真路线：高德 SDK 没有摩托视图，画自己的折线 + 车标
-                        PeekMotorMapView(router: router, night: nightMap, heading: router.myHeading)
+                        PeekMotorMapView(router: router, night: nightMap, heading: router.myHeading,
+                                         overview: motorOverview)
                             .ignoresSafeArea()
                     } else {
                         PeekDriveViewRep(
@@ -552,7 +575,10 @@ struct PeekNaviScreen: View {
                 }
 
                 PeekNavOverlay(readout: readout, muted: router.voiceMuted, night: nightMap,
-                               onOverview: drive.toggleOverview,
+                               onOverview: {
+                                   if router.motorNavigating { motorOverview.toggle() }
+                                   else { drive.toggleOverview() }
+                               },
                                onMute: { router.voiceMuted.toggle() },
                                onNight: { settings.night = nightMap ? 1 : 2 },
                                onSettings: hideOverlay,   // 同 MotoNav：只收起 HUD，导航继续

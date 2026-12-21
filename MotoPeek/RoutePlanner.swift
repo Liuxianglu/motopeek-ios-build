@@ -197,6 +197,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var motorGeneration = 0                // 代次：停止后迟到的 tick 全部作废
     private var motorLastTick = Date()
     private var motorLastDir = ""
+    private var motorSpokenStep = -1          // v1.0.36 摩托导航转向语音播报去重
     private var motorRoadSent = ""
     private var motorFooterSent = ""
     private var motorArrived = false
@@ -601,6 +602,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
         motorLastTick = Date()
         lastMotorBleAt = .distantPast        // 首帧立刻把车标 + #p 推给两端
         motorLastDir = ""; motorRoadSent = ""; motorFooterSent = ""
+        motorSpokenStep = -1
         // 清掉上一程 SDK 导航残留的外推锚点：否则即使 tickFn 不再发位姿，
         // 旧的 poseAnchor 也可能在其它路径把圆屏车标带偏。摩托位姿只认路线插值点。
         poseAnchor = nil
@@ -734,6 +736,13 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
             ble.send("#v,\(kmh)")
             let guide = "\(dir),\(dist)"
             if guide != motorLastDir { motorLastDir = guide; ble.send(guide) }
+            // v1.0.36：摩托导航之前完全没有语音播报，导航页「静音」按钮等于空转
+            // （speak 只在高德 SDK 的 playNaviSoundString 回调里被调用）。
+            // 进入新分段且距路口 300m 内播报一次，受 voiceMuted 控制。
+            if motorSpokenStep != motorStepIndex, dist <= 300, !step.instruction.isEmpty {
+                motorSpokenStep = motorStepIndex
+                speak("前方 \(dist) 米，\(step.instruction)")
+            }
             let trip = "#e,\(remain),\(hhmm),\(route.lights)"
             if trip != lastTrip { lastTrip = trip; ble.send(trip) }
             if naviInstruction != motorRoadSent {

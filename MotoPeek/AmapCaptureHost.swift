@@ -81,7 +81,13 @@ final class AmapCaptureHost: NSObject {
     func capture(_ frame: MapGeo.Frame, x: Int, y: Int, size n: Int, satellite: Bool = false, style: Int = 1, completion: @escaping (Result<Shot, Error>) -> Void) {
         precondition(Thread.isMainThread)
         guard UIApplication.shared.applicationState == .active else {completion(.failure(MapProcessingError.cancelled));return}
-        guard pending == nil else { completion(.failure(MapProcessingError.invalid("高德截图正在处理上一块"))); return }
+        // v1.0.36：换块时 MapFeeder 会 workToken.cancel() 取消旧截图任务，但旧任务的
+        // host pending 要等主线程异步 cancel 才释放。新任务常常先到，撞上
+        // `guard pending == nil` 直接失败 → lastFetchFail 冷却 6 秒 → 反复重试仍撞，
+        // 表现为「导航到一半小圆屏底图一直加载不出来」。
+        // 改成抢占式：新请求先终结旧 pending（其回调会拿到 cancelled），再接受新请求，
+        // 保证换块截图永远有机会跑，而不是被上一块挡在门外。
+        if pending != nil { finish(.failure(MapProcessingError.cancelled)) }
         do {
             let m = try ensureMap(size: CGFloat(AmapCapturePolicy.renderSize(for: n)))
             satelliteCapture=satellite
