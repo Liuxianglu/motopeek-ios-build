@@ -609,12 +609,12 @@ struct PeekNaviScreen: View {
                 }
 
                 PeekNavOverlay(readout: readout, muted: router.voiceMuted, night: nightMap,
-                               nightMode: settings.night,
                                onOverview: {
                                    if router.motorNavigating { motorOverview.toggle() }
                                    else { drive.toggleOverview() }
                                },
                                onMute: { router.voiceMuted.toggle() },
+                               nightMode: settings.night,
                                onNight: { settings.night = $0 },
                                onSettings: hideOverlay,   // 同 MotoNav：只收起 HUD，导航继续
                                onEnd: exitNavi,

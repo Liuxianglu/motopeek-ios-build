@@ -448,7 +448,7 @@ final class RoutePlanner: NSObject, ObservableObject, CLLocationManagerDelegate 
                 self.stopMotorPlayback()
                 if r.points.count >= 2 {
                     // 有真实坐标：包装成 MotorRoute 走轨迹播放，完整保留原分享路线
-                    var pts = r.points.map { MotorPoint(lat: $0.lat, lng: $0.lng) }
+                    let pts = r.points.map { MotorPoint(lat: $0.lat, lng: $0.lng) }
                     var cum = [Double](repeating: 0, count: pts.count)
                     for i in 1..<pts.count { cum[i] = cum[i-1] + MotorRoutes.distM(pts[i-1], pts[i]) }
                     let mr = MotorRoute(points: pts, steps: [MotorStep(instruction: "沿分享路线前进", action: "S", distance: r.distance, duration: r.timeS, end: pts.count-1)],
