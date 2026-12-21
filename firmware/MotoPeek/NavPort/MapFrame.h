@@ -50,6 +50,13 @@ void drawMapFrame() {
 
   float wk = sc / 0.6f;
   profT = micros();
+  // v1.5.15 原版主题走全屏车头朝前的示意车道透视画面，不再画俯视底图/路线；
+  // 罪恶都市等其它主题、巡航模式保持原来的俯视地图。HUD/环路/车速在下面照常绘制。
+  if (themeIdx == 0 && !cruiseOn && styleIdx() != ST_MINIMAL) {
+    drawLanePerspective();
+    obsN = 0; addHudObstacles();                        // 让 HUD 占位登记仍然有效
+    profMark(0); profMark(1); profMark(2);
+  } else {
   if (useRaster) drawRasterMap(cx, cy, sc, cs, sn);     // v2.5 天地图图片地图
   else gfx->fillScreen(C_BLOCK);
   profMark(0);
@@ -111,6 +118,7 @@ void drawMapFrame() {
   if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
   // 车头箭头恒朝屏幕上方；航向变化由上面的 viewHdg 旋转底图/路线呈现（v1.5.13 用户指定）。
   drawPlayer(CX, MAP_PY);
+  }  // v1.5.15 原版透视车道分支结束
   profMark(3);
   {
     int st = styleIdx();                                // v6.1 纸地图、蓝图、掌机像素不压暗边缘

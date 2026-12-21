@@ -27,6 +27,7 @@
 #include "CameraOverlay.h"
 #include "NavigationMarkers.h"
 #include "RadarEffects.h"
+#include "LanePerspective.h"   // v1.5.15 原版全屏透视车道（仅 themeIdx=0）
 #include "MapFrame.h"
 #include "NavigationPage.h"
 
