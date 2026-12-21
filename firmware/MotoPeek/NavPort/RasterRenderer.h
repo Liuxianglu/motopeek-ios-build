@@ -6,8 +6,10 @@ struct { float cx, cy, sc, cs, sn; uint16_t pal[16]; uint16_t *fb; bool pix2; bo
 // v1.5.11 伪 3D 平视：建筑抬升高度随屏幕纵向变化——远处（屏幕上方）矮、近处（车附近）高，
 // 形成近大远小的立体楼群观感（类似车机 2.5D 平视导航）。罪恶都市等主题不启用。
 // v1.5.13 加大远近差：远处矮、近处高，配合更暗的侧面形成参考图那种俯视倾斜立体楼群。
-#define EXTRUDE_FAR 8                               // 屏幕顶部（最远）楼块抬升像素
-#define EXTRUDE_NEAR 44                             // 车标附近（最近）楼块抬升像素
+// v1.5.16 用户要「建筑建模好看点」：进一步抬高纵深（8/44 → 12/60），楼体更高更立体；
+// 侧面改为随远近明暗渐变（远处暗、近处亮），比单一暗色更有光照层次。
+#define EXTRUDE_FAR 12                              // 屏幕顶部（最远）楼块抬升像素
+#define EXTRUDE_NEAR 60                             // 车标附近（最近）楼块抬升像素
 
 void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
   uint16_t *fb = RM.fb;
@@ -16,7 +18,7 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
   float inv = 1.0f / sc, kpx = inv / rasMpp;
   int32_t DU = (int32_t)(cs * kpx * 65536.0f), DV = (int32_t)(sn * kpx * 65536.0f);
   const bool extrude = RM.extrude;                    // v1.5.8 伪 2.5D：仅原版主题启用
-  const uint16_t wall = RM.wall;
+  uint16_t wall = RM.wall;                            // v1.5.16 逐行按远近更新明暗（见下方 EU/EV 计算处）
   const bool useBack=rasterBackValid && rasterBackHeader.frame==rasterFrame && rasterBackHeader.mm==(uint16_t)lroundf(rasMpp*1000) && !rasterBackHeader.palette && !rasHasPal && !rasterViceValid;
   const int backU=useBack ? (int)lroundf((rasX0-rasterBackHeader.x0)/rasMpp) : 0;
   const int backV=useBack ? (int)lroundf((rasterBackHeader.y0-rasY0)/rasMpp) : 0;
@@ -51,6 +53,8 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
       float kUp = eh * inv / rasMpp * 65536.0f;
       EU = (int32_t)(-kUp * sn);
       EV = (int32_t)( kUp * cs);
+      // v1.5.16 侧面明暗渐变：远处暗(≈31%)、近处亮(≈62%)，楼体有光照层次而不是一片死黑。
+      wall = dim565(pal[4], (uint32_t)(10 + 10 * t));
     }
     uint16_t *row = fb+y*LCD_WIDTH;
     int xstep = RM.pix2 ? PIXB : 1;
