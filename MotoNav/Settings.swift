@@ -169,7 +169,13 @@ final class Settings: ObservableObject {
         brightness = ud.object(forKey: "bright") as? Double ?? 200
         brightAuto = ud.object(forKey: "bright_auto") as? Bool ?? true
         brightDay = ud.object(forKey: "bright_day") as? Double ?? 255
-        brightNight = ud.object(forKey: "bright_night") as? Double ?? 70
+        brightNight = ud.object(forKey: "bright_night") as? Double ?? 180
+        // 一次性迁移：老版本夜间亮度默认 70 太暗，升级后提到 180；只做一次，尊重用户之后手动调的值
+        if !ud.bool(forKey: "bright_night_v2") {
+            brightNight = 180
+            ud.set(180, forKey: "bright_night")
+            ud.set(true, forKey: "bright_night_v2")
+        }
         if let m = ud.object(forKey: "night_mode") as? Int { nightMode = m }
         else { nightMode = ud.bool(forKey: "night") ? 2 : 0 }       // 老版本的“夜间配色”开关：开 = 一直夜间
         avoidHighway = ud.object(forKey: "avoid_hw") as? Bool ?? true
