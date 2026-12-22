@@ -728,7 +728,7 @@ struct ContentView: View {
         let ra = tpRear <= 1.85 ? 2 : (tpRear < 2.0 ? 1 : 0)
         ble.send(String(format: "#TP,%d,%d,%d,%d,%d,%d",
                         front, fa, rear, ra, tpFrontTemp, tpRearTemp))
-        tpStatus = "已发送到圆屏胎压页"
+        tpStatus = "模拟数据已推送到圆屏"
     }
 
     private var tpmsTabContent: some View {
@@ -737,58 +737,69 @@ struct ContentView: View {
                 Text("胎压")
                     .font(.system(size: 28, weight: .heavy, design: .rounded))
                     .foregroundColor(AppTheme.text)
-                Text("设置前后轮数值，推送到圆屏胎压页显示").font(.caption).foregroundColor(ContentView.sub)
+                Text("实时显示圆屏胎压数据（只读）").font(.caption).foregroundColor(ContentView.sub)
             }.padding(.top, 8)
 
-            CardView {
-                HStack {
-                    Text("前轮").font(.headline).foregroundColor(AppTheme.text)
-                    Spacer()
-                    Text(String(format: "%.2f bar", tpFront))
-                        .font(.system(size: 30, weight: .bold, design: .rounded))
-                        .foregroundColor(tpColor(tpFront))
+            // 前后轮数值展示（只读，来自圆屏推送）
+            HStack(spacing: 12) {
+                CardView {
+                    VStack(spacing: 6) {
+                        Text("前轮 FRONT").font(.caption).foregroundColor(ContentView.sub)
+                        Text(String(format: "%.2f", tpFront))
+                            .font(.system(size: 40, weight: .bold, design: .rounded))
+                            .foregroundColor(tpColor(tpFront))
+                        Text("bar").font(.caption2).foregroundColor(ContentView.sub)
+                        Text("\(tpFrontTemp) °C").font(.footnote).foregroundColor(AppTheme.text)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                Slider(value: $tpFront, in: 0.50...4.00, step: 0.01).tint(tpColor(tpFront))
-                Stepper("温度 \(tpFrontTemp) °C", value: $tpFrontTemp, in: -30...90)
-                    .foregroundColor(AppTheme.text)
+                CardView {
+                    VStack(spacing: 6) {
+                        Text("后轮 REAR").font(.caption).foregroundColor(ContentView.sub)
+                        Text(String(format: "%.2f", tpRear))
+                            .font(.system(size: 40, weight: .bold, design: .rounded))
+                            .foregroundColor(tpColor(tpRear))
+                        Text("bar").font(.caption2).foregroundColor(ContentView.sub)
+                        Text("\(tpRearTemp) °C").font(.footnote).foregroundColor(AppTheme.text)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             }
 
             CardView {
+                Text("连接状态").font(.headline).foregroundColor(AppTheme.text)
                 HStack {
-                    Text("后轮").font(.headline).foregroundColor(AppTheme.text)
+                    Label(tpStatus.isEmpty ? "等待圆屏胎压数据" : tpStatus,
+                          systemImage: ble.isReady ? "checkmark.circle.fill" : "circle.dashed")
                     Spacer()
-                    Text(String(format: "%.2f bar", tpRear))
-                        .font(.system(size: 30, weight: .bold, design: .rounded))
-                        .foregroundColor(tpColor(tpRear))
+                    Text(ble.isReady ? "已连接" : "未连接")
+                        .foregroundColor(ble.isReady ? AppTheme.accent : AppTheme.red)
                 }
-                Slider(value: $tpRear, in: 0.50...4.00, step: 0.01).tint(tpColor(tpRear))
-                Stepper("温度 \(tpRearTemp) °C", value: $tpRearTemp, in: -30...90)
-                    .foregroundColor(AppTheme.text)
+                .font(.footnote).foregroundColor(ContentView.sub)
+                Text("圆屏需在设置中开启胎压推送；未安装传感器时显示等待。")
+                    .font(.caption2).foregroundColor(ContentView.sub)
             }
 
             CardView {
-                Text("推送到圆屏").font(.headline).foregroundColor(AppTheme.text)
+                Text("报警验证").font(.headline).foregroundColor(AppTheme.text)
                 HStack(spacing: 10) {
-                    Button("发送到圆屏") { sendTpms() }
-                        .buttonStyle(.borderedProminent).tint(ContentView.pink)
-                        .disabled(!ble.isReady)
-                    Button("模拟危险报警") {
+                    Button("模拟胎压报警") {
                         tpFront = 1.55
                         tpRear = 2.35
                         sendTpms()
                     }
                     .buttonStyle(.bordered).tint(AppTheme.red)
                     .disabled(!ble.isReady)
+                    Button("恢复正常") {
+                        ble.send("#TPR")
+                        tpFront = 2.40
+                        tpRear = 2.35
+                        tpStatus = "已恢复实况"
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!ble.isReady)
                 }
-                Button("恢复正常（退出模拟）") {
-                    ble.send("#TPR")
-                    tpStatus = "已恢复实况"
-                }
-                .buttonStyle(.bordered).disabled(!ble.isReady)
-                if !tpStatus.isEmpty {
-                    Text(tpStatus).font(.caption).foregroundColor(ContentView.sub)
-                }
-                Text("圆屏收到后会显示胎压页；危险状态持续 3 秒会自动跳到胎压页。")
+                Text("模拟危险报警后，圆屏持续 3 秒会自动跳到胎压页并提示静音。")
                     .font(.caption2).foregroundColor(ContentView.sub)
             }
         }
