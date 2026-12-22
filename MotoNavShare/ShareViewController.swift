@@ -3,7 +3,7 @@ import UIKit
 /// 版本：跟随 App 版本（见 MotoPeek/Config.swift，iOS v0.4 新增）
 ///
 /// “分享到 MotoPeek”（iOS 分享扩展）：在高德 App 里分享路线时选 MotoPeek，这里收到分享的文字 / 链接，
-/// 直接打开 MotoPeek（motonav://share?t=分享的文字），由 App 去导入路线（ContentView.importShare）。
+/// 直接打开 MotoPeek（motopeek://share?t=分享的文字），由 App 去导入路线（ContentView.importShare）。
 /// 打不开 App 时把内容复制到剪贴板，提示到 MotoPeek 里点“粘贴高德分享的路线”。
 final class ShareViewController: UIViewController {
     private let label = UILabel()
@@ -66,7 +66,7 @@ final class ShareViewController: UIViewController {
             return
         }
         var c = URLComponents()
-        c.scheme = "motonav"
+        c.scheme = "motopeek"
         c.host = "share"
         var ok = CharacterSet.alphanumerics                // 手动编码：& = + 这些也编码掉，各版本 iOS 都能原样还原
         ok.insert(charactersIn: "-._~")

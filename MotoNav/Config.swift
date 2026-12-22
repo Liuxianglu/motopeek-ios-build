@@ -26,7 +26,7 @@ import Foundation
 //               圆屏上画出原路线（橙色细线），偏航后就近回到原路线
 //             · 巡航模式：不设目的地，提醒测速、电子眼和道路安全设施（急弯、学校、事故多发…），"#z"
 //             · 夜间配色：自动（按当地日出日落）/ 白天 / 夜间
-//   iOS v0.4  · 高德里直接“分享到 MotoPeek”（分享扩展 MotoPeekShare，打开 motonav://share?t=… 交给 App 导入）
+//   iOS v0.4  · 高德里直接"分享到 MotoPeek"（分享扩展 MotoPeekShare，打开 motopeek://share?t=… 交给 App 导入）
 //             · 途经点：选路线时加最多 3 个（比如先去加油站），按顺序经过，地图上紫色大头针
 //             · 最近去过：最多 12 个，没选目的地时显示在搜索框下面
 //             · 亮度跟着昼夜自动调（默认开：白天 255、夜间 70，可以拖）
@@ -43,9 +43,9 @@ import Foundation
 //   iOS v0.7  去掉代码里内置的高德 key：用户在 App 里填自己的（只存在手机上）；
 //             打开 App 时只要有一个 key 没填就弹出填写页（教怎么申请、显示 Bundle ID 一键复制）；
 //             填好高德 key 马上生效，不用重启 App；没填高德 key 时点搜索、导航、巡航会先弹出填写页
-//   iOS v0.7.1 Bundle ID 从示例用的 com.example.motonav 换成 com.example.motonav（分享扩展 com.example.motonav.share）。
-//             手机上会变成一个新 App：设置、Key、最近去过都要重新来；高德 key 要绑新的 Bundle ID
+//   iOS v0.7.1 Bundle ID 改成 com.example.motopeek（分享扩展 com.example.motopeek.share），和原 MotoNav 并存。
+//             高德 key 要绑新 Bundle ID；设置、Key、最近去过都是独立的一份
 //   iOS v0.7.2 搜索失败时把高德的错误代码翻译成大白话：key 和 Bundle ID 对不上（1008/1009）、key 无效、次数用完、没权限
-let APP_VERSION = "iOS v1.0.41"
+let APP_VERSION = "iOS v1.0.42"
 
 // 高德 key 不再写在代码里（iOS v0.7 起）：用户在 App 的「Key 设置」里填，存在手机上，见 Settings.swift

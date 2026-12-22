@@ -107,8 +107,8 @@ struct ContentView: View {
                 showKeys = true
             }
         }
-        .onOpenURL { url in                            // iOS v0.4 高德里“分享到 MotoPeek”：motonav://share?t=分享的文字
-            guard url.scheme == "motonav",
+        .onOpenURL { url in                            // 高德里"分享到 MotoPeek"：motopeek://share?t=分享的文字
+            guard url.scheme == "motopeek",
                   let t = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "t" })?.value
             else { return }
             importShare(t)
