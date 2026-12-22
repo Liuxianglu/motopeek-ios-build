@@ -95,16 +95,20 @@ final class MusicBridge {
         let key = title + "|" + artist
         guard availableArt() else { return }
         guard key != lastArtKey else { return }
-        guard let info = MPNowPlayingInfoCenter.default().nowPlayingInfo,
-              let artwork = info[MPNowPlayingInfoPropertyArtwork] as? MPMediaItemArtwork else { return }
-        // 取一张正方形图，缩放到 128×128
+        guard let info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        // 取一张正方形图，缩放到 128×128。注意 key 是 MPMediaItemPropertyArtwork
+        // （不存在 MPNowPlayingInfoPropertyArtwork）；网易云等第三方也可能直接放 UIImage。
         let size = CGSize(width: 128, height: 128)
         let image: UIImage?
-        if let exact = artwork.image(at: size) { image = exact }
-        else if artwork.bounds.size.width > 0 {
-            let s = artwork.bounds.size
-            image = artwork.image(at: CGSize(width: s.width, height: s.width))
-        } else { image = nil }
+        if let art = info[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork {
+            if let exact = art.image(at: size) { image = exact }
+            else if art.bounds.size.width > 0 {
+                let s = art.bounds.size
+                image = art.image(at: CGSize(width: s.width, height: s.width))
+            } else { image = nil }
+        } else {
+            image = info[MPMediaItemPropertyArtwork] as? UIImage
+        }
         guard let img = image else { return }
         let renderer = UIGraphicsImageRenderer(size: size)
         let square = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
