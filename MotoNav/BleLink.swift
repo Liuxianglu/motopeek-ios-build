@@ -670,6 +670,9 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             if !buildingsSupported { buildingsSupported = true; MapFeeder.shared.onBuildingCapability() }
             return
         }
+        // 胎压报警联动：圆屏确认危险后自动跳页并发 T,TPMS,ALERT，手机循环播报警音
+        if s == "T,TPMS,ALERT" { Speech.shared.startTireAlarm(); return }
+        if s == "T,TPMS,MUTE" || s == "T,TPMS,ALERT_OFF" { Speech.shared.stopTireAlarm(); return }
         let parts = s.split(separator: ",").map(String.init)
         if parts.first == "V",parts.count>=3 {
             screenBattery=Int(parts[1]).flatMap{(0...100).contains($0) ? $0:nil}

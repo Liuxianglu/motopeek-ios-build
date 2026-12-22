@@ -787,14 +787,17 @@ struct ContentView: View {
                         tpFront = 1.55
                         tpRear = 2.35
                         sendTpms()
+                        Speech.shared.startTireAlarm()   // 立即蜂鸣，不等固件回传
                     }
                     .buttonStyle(.bordered).tint(AppTheme.red)
                     .disabled(!ble.isReady)
                     Button("恢复正常") {
+                        Speech.shared.stopTireAlarm()
                         ble.send("#TPR")
-                        tpFront = 2.40
-                        tpRear = 2.35
-                        tpStatus = "已恢复实况"
+                        // 立刻推送正常实时数据，圆屏据此显示正常状况（而非空白/离线）
+                        tpFront = 2.40; tpRear = 2.35
+                        sendTpms()
+                        tpStatus = "已恢复正常实况"
                     }
                     .buttonStyle(.bordered)
                     .disabled(!ble.isReady)

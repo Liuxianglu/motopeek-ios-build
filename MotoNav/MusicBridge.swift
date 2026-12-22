@@ -9,6 +9,7 @@ final class MusicBridge {
     private var observing = false
     private var lastText = ""
     private var lastState = ""
+    private var lastArtKey = ""
     private var lyricsSync = LyricsDisplaySync()
     private var replay=MediaMetadataReplay()
     private(set) var metadata = AMSMetadata()
@@ -20,7 +21,7 @@ final class MusicBridge {
         refresh()
     }
     func resetAMS() {
-        metadata.reset(); replay.reset(); lyricsSync.reset(); LyricsBridge.shared.stop(); lastText = ""; lastState = ""
+        metadata.reset(); replay.reset(); lyricsSync.reset(); LyricsBridge.shared.stop(); lastText = ""; lastState = ""; lastArtKey = ""
         BleLink.shared.mediaSongInfo = ""
     }
     func syncMode() {
@@ -84,8 +85,49 @@ final class MusicBridge {
                     byteLimit:TextBitmapBudget.bytes(maxWrite:BleLink.shared.maxWrite))
                 BleLink.shared.sendImage(slot: slot, w: im?.w ?? 0, h: im?.h ?? 0, data: im?.data ?? Data())
             }
+            sendAlbumArt(title: title, artist: artist)
         }
         if force || state != lastState { lastState = state; BleLink.shared.send(state) }
+    }
+
+    // MARK: - 真实专辑封面 → 圆屏（bulk type 5，128×128 RGB565 大端）
+    private func sendAlbumArt(title: String, artist: String) {
+        let key = title + "|" + artist
+        guard availableArt() else { return }
+        guard key != lastArtKey else { return }
+        guard let info = MPNowPlayingInfoCenter.default().nowPlayingInfo,
+              let artwork = info[MPNowPlayingInfoPropertyArtwork] as? MPMediaItemArtwork else { return }
+        // 取一张正方形图，缩放到 128×128
+        let size = CGSize(width: 128, height: 128)
+        let image: UIImage?
+        if let exact = artwork.image(at: size) { image = exact }
+        else if artwork.bounds.size.width > 0 {
+            let s = artwork.bounds.size
+            image = artwork.image(at: CGSize(width: s.width, height: s.width))
+        } else { image = nil }
+        guard let img = image else { return }
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let square = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
+        guard let cg = square.cgImage else { return }
+        let w = 128, h = 128
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var rgb565 = Data(); rgb565.reserveCapacity(w * h * 2)
+        for i in 0..<(w * h) {
+            let r = rgba[i*4], g = rgba[i*4+1], b = rgba[i*4+2]
+            let v = UInt16(((Int(r) & 0xF8) << 8) | ((Int(g) & 0xFC) << 3) | (Int(b) >> 3))
+            rgb565.append(UInt8(v >> 8)); rgb565.append(UInt8(v & 0xFF))
+        }
+        lastArtKey = key
+        let artId = abs(key.hashValue % 65536)
+        BleLink.shared.sendBulk(type: 5, id: artId, data: rgb565)
+    }
+    private func availableArt() -> Bool {
+        // 音乐页可见且蓝牙就绪时才发，避免无谓传输
+        return BleLink.shared.isReady && BleLink.shared.verified
     }
     func handle(_ action: String) {
         if action == "Q", Settings.shared.musicHID { pollMetadata(force:true) }

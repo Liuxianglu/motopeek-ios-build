@@ -46,6 +46,6 @@ import Foundation
 //   iOS v0.7.1 Bundle ID 改成 com.example.motopeek（分享扩展 com.example.motopeek.share），和原 MotoNav 并存。
 //             高德 key 要绑新 Bundle ID；设置、Key、最近去过都是独立的一份
 //   iOS v0.7.2 搜索失败时把高德的错误代码翻译成大白话：key 和 Bundle ID 对不上（1008/1009）、key 无效、次数用完、没权限
-let APP_VERSION = "iOS v1.0.42"
+let APP_VERSION = "iOS v1.0.43"
 
 // 高德 key 不再写在代码里（iOS v0.7 起）：用户在 App 的「Key 设置」里填，存在手机上，见 Settings.swift

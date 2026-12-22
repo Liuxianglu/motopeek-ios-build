@@ -101,4 +101,33 @@ final class Speech: NSObject, AVSpeechSynthesizerDelegate {
         speak("前方三百米右转，进入人民南路。注意，前方有测速，限速六十。")
         Settings.shared.voiceMuted = m
     }
+
+    // MARK: - 胎压危险报警（独立合成器循环播报，安全告警不受导航静音影响）
+    private let alarmSynth = AVSpeechSynthesizer()
+    private var alarmTimer: Timer?
+    private(set) var alarmActive = false
+    func startTireAlarm() {
+        guard !alarmActive else { return }
+        alarmActive = true
+        let s = AVAudioSession.sharedInstance()
+        try? s.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .mixWithOthers])
+        try? s.setActive(true)
+        let fire: () -> Void = { [weak self] in
+            guard let self = self, self.alarmActive else { return }
+            let u = AVSpeechUtterance(string: "轮胎气压危险，请立即停车检查")
+            u.voice = self.selectedVoice()
+            u.rate = 0.5
+            u.pitchMultiplier = 1.2
+            self.alarmSynth.speak(u)
+        }
+        fire()
+        alarmTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { _ in fire() }
+    }
+    func stopTireAlarm() {
+        guard alarmActive else { return }
+        alarmActive = false
+        alarmTimer?.invalidate(); alarmTimer = nil
+        alarmSynth.stopSpeaking(at: .immediate)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
 }
