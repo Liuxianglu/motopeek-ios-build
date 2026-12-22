@@ -47,11 +47,13 @@ struct ContentView: View {
     @State private var showShareVerification=false
     @State private var showWaypointEditor=false
     @State private var cruiseNote = ""
-    @State private var tpFront = 2.40
-    @State private var tpRear = 2.35
-    @State private var tpFrontTemp = 25
-    @State private var tpRearTemp = 26
-    @State private var tpStatus = ""
+    // 胎压：未装传感器，默认未连接 / 数值 0 / 检测关闭，杜绝误报
+    @State private var tpFront = 0.0
+    @State private var tpRear = 0.0
+    @State private var tpFrontTemp = 0
+    @State private var tpRearTemp = 0
+    @State private var tpStatus = "等待胎压传感器（未安装）"
+    @State private var tpDetectEnabled = false
     @State private var addingVia = false               // 正在搜途经点
 
     static let bg=AppTheme.bg,card=AppTheme.card,stroke=AppTheme.stroke
@@ -716,19 +718,10 @@ struct ContentView: View {
 
     // MARK: 胎压
     private func tpColor(_ bar: Double) -> Color {
+        if bar <= 0 { return ContentView.sub }   // 0 = 未连接/无数据，用灰色不误报红
         if bar < 2.0 { return AppTheme.red }
         if bar < 2.2 { return .orange }
         return AppTheme.accent
-    }
-
-    private func sendTpms() {
-        let front = Int((tpFront * 100).rounded())
-        let rear = Int((tpRear * 100).rounded())
-        let fa = tpFront <= 1.85 ? 2 : (tpFront < 2.0 ? 1 : 0)
-        let ra = tpRear <= 1.85 ? 2 : (tpRear < 2.0 ? 1 : 0)
-        ble.send(String(format: "#TP,%d,%d,%d,%d,%d,%d",
-                        front, fa, rear, ra, tpFrontTemp, tpRearTemp))
-        tpStatus = "模拟数据已推送到圆屏"
     }
 
     private var tpmsTabContent: some View {
@@ -749,7 +742,7 @@ struct ContentView: View {
                             .font(.system(size: 40, weight: .bold, design: .rounded))
                             .foregroundColor(tpColor(tpFront))
                         Text("bar").font(.caption2).foregroundColor(ContentView.sub)
-                        Text("\(tpFrontTemp) °C").font(.footnote).foregroundColor(AppTheme.text)
+                        Text(tpFrontTemp > 0 ? "\(tpFrontTemp) °C" : "-- °C").font(.footnote).foregroundColor(AppTheme.text)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -760,7 +753,7 @@ struct ContentView: View {
                             .font(.system(size: 40, weight: .bold, design: .rounded))
                             .foregroundColor(tpColor(tpRear))
                         Text("bar").font(.caption2).foregroundColor(ContentView.sub)
-                        Text("\(tpRearTemp) °C").font(.footnote).foregroundColor(AppTheme.text)
+                        Text(tpRearTemp > 0 ? "\(tpRearTemp) °C" : "-- °C").font(.footnote).foregroundColor(AppTheme.text)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -769,40 +762,48 @@ struct ContentView: View {
             CardView {
                 Text("连接状态").font(.headline).foregroundColor(AppTheme.text)
                 HStack {
-                    Label(tpStatus.isEmpty ? "等待圆屏胎压数据" : tpStatus,
+                    Label(tpStatus,
                           systemImage: ble.isReady ? "checkmark.circle.fill" : "circle.dashed")
                     Spacer()
                     Text(ble.isReady ? "已连接" : "未连接")
                         .foregroundColor(ble.isReady ? AppTheme.accent : AppTheme.red)
                 }
                 .font(.footnote).foregroundColor(ContentView.sub)
-                Text("圆屏需在设置中开启胎压推送；未安装传感器时显示等待。")
+                Text("未安装传感器时保持检测关闭；恢复监听后显示未连接、胎压 0。")
                     .font(.caption2).foregroundColor(ContentView.sub)
             }
 
             CardView {
-                Text("报警验证").font(.headline).foregroundColor(AppTheme.text)
-                HStack(spacing: 10) {
-                    Button("模拟胎压报警") {
-                        tpFront = 1.55
-                        tpRear = 2.35
-                        sendTpms()
-                        Speech.shared.startTireAlarm()   // 立即蜂鸣，不等固件回传
+                Text("传感器设置").font(.headline).foregroundColor(AppTheme.text)
+                Toggle("启用胎压检测", isOn: $tpDetectEnabled)
+                    .font(.footnote)
+                    .onChange(of: tpDetectEnabled) { on in
+                        ble.send(on ? "#TPE,1" : "#TPE,0")
+                        if !on { Speech.shared.stopTireAlarm() }
                     }
-                    .buttonStyle(.bordered).tint(AppTheme.red)
-                    .disabled(!ble.isReady)
-                    Button("恢复正常") {
-                        Speech.shared.stopTireAlarm()
-                        ble.send("#TPR")
-                        // 立刻推送正常实时数据，圆屏据此显示正常状况（而非空白/离线）
-                        tpFront = 2.40; tpRear = 2.35
-                        sendTpms()
-                        tpStatus = "已恢复正常实况"
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!ble.isReady)
+                Text("默认关闭，未装传感器时防止误报；装好传感器后再打开。")
+                    .font(.caption2).foregroundColor(ContentView.sub)
+                Button("模拟胎压报警（测试）") {
+                    ble.send("#TPA")             // 绕过检测开关，测试跳页/闪烁/报警音
+                    tpFront = 1.55; tpRear = 2.35
+                    tpFrontTemp = 25; tpRearTemp = 26
+                    Speech.shared.startTireAlarm()
+                    tpStatus = "模拟报警测试中"
                 }
-                Text("模拟危险报警后，圆屏持续 3 秒会自动跳到胎压页并提示静音。")
+                .buttonStyle(.bordered).tint(AppTheme.red)
+                .disabled(!ble.isReady)
+                Button("恢复正常（监听待命，暂不监听）") {
+                    Speech.shared.stopTireAlarm()
+                    ble.send("#TPR")     // 固件复位到未连接 / 胎压 0 的监听待命态
+                    tpDetectEnabled = false
+                    ble.send("#TPE,0")   // 先不实际监听，保持检测关闭
+                    tpFront = 0; tpRear = 0
+                    tpFrontTemp = 0; tpRearTemp = 0
+                    tpStatus = "等待胎压传感器（未安装）"
+                }
+                .buttonStyle(.bordered)
+                .disabled(!ble.isReady)
+                Text("恢复正常 = 回到监听传感器初始状态：未连接、胎压 0；先不实际监听。")
                     .font(.caption2).foregroundColor(ContentView.sub)
             }
         }
