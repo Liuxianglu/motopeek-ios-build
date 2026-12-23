@@ -124,8 +124,8 @@ final class Settings: ObservableObject {
             MusicBridge.shared.refresh(force: true)
         }
     }
-    /// Optional synced lyrics. Disabled on a fresh install and after upgrading existing installs.
-    @Published var musicLyrics: Bool = UserDefaults.standard.bool(forKey: "music_lyrics") {
+    /// Synced lyrics on by default; respects an explicit user-off choice (stored false).
+    @Published var musicLyrics: Bool = UserDefaults.standard.object(forKey: "music_lyrics") as? Bool ?? true {
         didSet {
             ud.set(musicLyrics, forKey: "music_lyrics")
             MusicBridge.shared.syncLyrics(force: true)
