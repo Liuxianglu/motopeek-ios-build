@@ -10,9 +10,11 @@ final class MusicBridge {
     private var lastText = ""
     private var lastState = ""
     private var lastArtKey = ""
+    private var artRetryTimer: Timer?
     private var lyricsSync = LyricsDisplaySync()
     private var replay=MediaMetadataReplay()
     private(set) var metadata = AMSMetadata()
+    init() { startArtRetry() }
     func receiveAMS(_ data: Data) {
         let generation=metadata.generation
         guard metadata.receive(data) else { return }
@@ -47,6 +49,19 @@ final class MusicBridge {
         MPMediaLibrary.requestAuthorization { _ in
             DispatchQueue.main.async { self.refresh(force: true) }
         }
+    }
+    /// 网易云等播放器切歌时 nowPlayingInfo.artwork 往往晚于歌名更新，
+    /// 且 MPMediaItemArtwork.image(at:) 对某些尺寸返回 nil。定时补发直到真实封面送达。
+    private func startArtRetry() {
+        guard artRetryTimer == nil else { return }
+        artRetryTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            self?.retryAlbumArt()
+        }
+    }
+    private func retryAlbumArt() {
+        guard Settings.shared.musicHID, BleLink.shared.isReady, BleLink.shared.verified,
+              metadata.ready, !metadata.title.isEmpty else { return }
+        sendAlbumArt(title: metadata.title, artist: metadata.artist)
     }
     func refresh(force: Bool = false) {
         if Settings.shared.musicHID {
@@ -101,11 +116,12 @@ final class MusicBridge {
         let size = CGSize(width: 128, height: 128)
         let image: UIImage?
         if let art = info[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork {
-            if let exact = art.image(at: size) { image = exact }
-            else if art.bounds.size.width > 0 {
-                let s = art.bounds.size
-                image = art.image(at: CGSize(width: s.width, height: s.width))
-            } else { image = nil }
+            // 网易云等第三方写入的 MPMediaItemArtwork 对单一尺寸常返回 nil，
+            // 依次尝试多个尺寸和原始 bounds 才取得到封面。
+            var candidates: [CGSize] = [size, CGSize(width: 256, height: 256), CGSize(width: 512, height: 512)]
+            let b = art.bounds.size
+            if b.width > 0, b.height > 0 { candidates.append(CGSize(width: b.width, height: b.height)) }
+            image = candidates.compactMap { art.image(at: $0) }.first
         } else {
             image = info[MPMediaItemPropertyArtwork] as? UIImage
         }
