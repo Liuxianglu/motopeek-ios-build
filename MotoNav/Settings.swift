@@ -132,6 +132,21 @@ final class Settings: ObservableObject {
             MusicBridge.shared.refresh(force: true)
         }
     }
+    /// 歌词/封面服务器地址（例如 https://xxxx.vicp.fun）。留空则维持原样（LRCLIB + 系统封面）
+    @Published var mediaServerUrl: String = UserDefaults.standard.string(forKey: "media_server_url") ?? "" {
+        didSet {
+            let v = mediaServerUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            ud.set(v, forKey: "media_server_url")
+            LyricsBridge.shared.invalidateCache()
+            MusicBridge.shared.refresh(force: true)
+        }
+    }
+    var mediaServerUrlInUse: String { mediaServerUrl.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// 服务器访问口令（可选；服务端设置了 MOTOPEEK_TOKEN 时需要填）
+    @Published var mediaServerToken: String = UserDefaults.standard.string(forKey: "media_server_token") ?? "" {
+        didSet { ud.set(mediaServerToken.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "media_server_token") }
+    }
+    var mediaServerTokenInUse: String { mediaServerToken.trimmingCharacters(in: .whitespacesAndNewlines) }
     @Published var progressRing = UserDefaults.standard.object(forKey: "trip_prog") as? Bool ?? true {
         didSet { ud.set(progressRing,forKey:"trip_prog"); BleLink.shared.send(progressRing ? "#M1" : "#M0") }
     }

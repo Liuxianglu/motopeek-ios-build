@@ -11,6 +11,18 @@ struct LyricsTrack: Equatable {
         if !album.isEmpty { url.queryItems?.append(URLQueryItem(name: "album_name", value: album)) }
         return url.url
     }
+    /// 自建媒体服务器的歌词接口（返回纯 LRC 文本）；base 为空或信息不全时返回 nil
+    func serverURL(base: String, token: String) -> URL? {
+        let root = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !root.isEmpty, !title.isEmpty, !artist.isEmpty, duration.isFinite, (1...3600).contains(duration) else { return nil }
+        guard var url = URLComponents(string: root + "/lyrics") else { return nil }
+        var items = [URLQueryItem(name: "title", value: title), URLQueryItem(name: "artist", value: artist),
+                     URLQueryItem(name: "duration", value: String(duration))]
+        if !album.isEmpty { items.append(URLQueryItem(name: "album", value: album)) }
+        if !token.isEmpty { items.append(URLQueryItem(name: "tk", value: token)) }
+        url.queryItems = items
+        return url.url
+    }
     func matches(title: String, artist: String, album: String, duration: Double) -> Bool {
         func normalized(_ text: String) -> String {
             text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))

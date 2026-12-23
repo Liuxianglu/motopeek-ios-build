@@ -49,12 +49,57 @@ final class LyricsBridge {
         if lyricsEnabled { resetTrack(); timer?.invalidate(); timer = nil; lyricsEnabled = false }
         generation = nil; playbackRevision = 0; clock = nil; BleLink.shared.mediaLyricsStatus = ""
     }
+    /// 服务器地址变更时清空缓存，立刻用新地址重新匹配当前歌曲
+    func invalidateCache() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.cache.removeAll()
+            if let t = self.track { self.key = ""; self.fetch(t, token: self.token) }
+        }
+    }
     private func resetTrack() {
         token = UUID(); task?.cancel(); task = nil; work?.cancel(); work = nil; key = ""; track = nil; timeline = nil
         sendLine("")
     }
     private func fetch(_ track: LyricsTrack, token: UUID) {
         if let cached = cache[track.key], cached.expires > Date().timeIntervalSince1970 { apply(cached, track: track, token: token); return }
+        // 填了自建服务器就优先走它（多源中文歌词），失败再自动回退 LRCLIB
+        let base = Settings.shared.mediaServerUrlInUse
+        if !base.isEmpty, let url = track.serverURL(base: base, token: Settings.shared.mediaServerTokenInUse) {
+            fetchServer(url, track: track, token: token)
+        } else {
+            fetchLRCLIB(track, token: token)
+        }
+    }
+    private func finish(_ result: Cached, track: LyricsTrack, token: UUID) {
+        guard self.token == token, self.key == track.key, self.lyricsEnabled else { return }
+        if self.cache.count >= 20, let oldest = self.cache.min(by: { $0.value.expires < $1.value.expires })?.key { self.cache.removeValue(forKey: oldest) }
+        self.cache[track.key] = result; self.apply(result, track: track, token: token)
+    }
+    /// 自建服务器返回纯 LRC 文本
+    private func fetchServer(_ url: URL, track: LyricsTrack, token: UUID) {
+        var request = URLRequest(url: url); request.timeoutInterval = 10
+        request.setValue("MotoPeek/1.0 (iOS; synced lyrics)", forHTTPHeaderField: "User-Agent")
+        task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if error == nil, code == 200, let data = data, data.count <= 128 * 1024,
+               let lrc = String(data: data, encoding: .utf8) {
+                let timeline = LyricsTimeline(lrc)
+                if timeline.cues.contains(where: { !$0.text.isEmpty }) {
+                    let result = Cached(timeline: timeline, status: "逐句歌词已就绪 · 媒体服务器", expires: Date().timeIntervalSince1970 + 86400)
+                    DispatchQueue.main.async { self?.finish(result, track: track, token: token) }
+                    return
+                }
+            }
+            // 服务器没匹配到或不可用 → 自动回退 LRCLIB
+            DispatchQueue.main.async {
+                guard let self = self, self.token == token, self.key == track.key, self.lyricsEnabled else { return }
+                self.fetchLRCLIB(track, token: token)
+            }
+        }
+        task?.resume()
+    }
+    private func fetchLRCLIB(_ track: LyricsTrack, token: UUID) {
         guard let url = track.url else { return }
         var request = URLRequest(url: url); request.timeoutInterval = 12
         request.setValue("MotoPeek/0.12.1 (iOS; optional synced lyrics)", forHTTPHeaderField: "User-Agent")
@@ -73,11 +118,7 @@ final class LyricsBridge {
                 if result.timeline == nil { result.expires += 540 }
             }
             let resolved = result
-            DispatchQueue.main.async {
-                guard let self = self, self.token == token, self.key == track.key, self.lyricsEnabled else { return }
-                if self.cache.count >= 20, let oldest = self.cache.min(by: { $0.value.expires < $1.value.expires })?.key { self.cache.removeValue(forKey: oldest) }
-                self.cache[track.key] = resolved; self.apply(resolved, track: track, token: token)
-            }
+            DispatchQueue.main.async { self?.finish(resolved, track: track, token: token) }
         }
         task?.resume()
     }

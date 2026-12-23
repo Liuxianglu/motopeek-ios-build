@@ -10,6 +10,8 @@ final class MusicBridge {
     private var lastText = ""
     private var lastState = ""
     private var lastArtKey = ""
+    private var artFetchKey = ""
+    private var artServerCooldown: [String: TimeInterval] = [:]
     private var artRetryTimer: Timer?
     private var lyricsSync = LyricsDisplaySync()
     private var replay=MediaMetadataReplay()
@@ -23,7 +25,7 @@ final class MusicBridge {
         refresh()
     }
     func resetAMS() {
-        metadata.reset(); replay.reset(); lyricsSync.reset(); LyricsBridge.shared.stop(); lastText = ""; lastState = ""; lastArtKey = ""
+        metadata.reset(); replay.reset(); lyricsSync.reset(); LyricsBridge.shared.stop(); lastText = ""; lastState = ""; lastArtKey = ""; artFetchKey = ""; artServerCooldown.removeAll()
         BleLink.shared.mediaSongInfo = ""
     }
     func syncMode() {
@@ -106,18 +108,51 @@ final class MusicBridge {
     }
 
     // MARK: - 真实专辑封面 → 圆屏（bulk type 5，128×128 RGB565 大端）
+    /// 优先走自建服务器按歌名查封面（绕开 iOS 读不到别家 App 封面的沙盒限制），
+    /// 失败或没配地址时回退系统 MPNowPlayingInfoCenter 封面。
     private func sendAlbumArt(title: String, artist: String) {
         let key = title + "|" + artist
-        guard availableArt() else { return }
-        guard key != lastArtKey else { return }
+        guard availableArt(), key != lastArtKey else { return }
+        let base = Settings.shared.mediaServerUrlInUse
+        if !base.isEmpty, let url = coverURL(base: base, title: title, artist: artist) {
+            guard artFetchKey != key, (artServerCooldown[key] ?? 0) < Date().timeIntervalSince1970 else { return }
+            artFetchKey = key
+            let currentGen = metadata.generation
+            var request = URLRequest(url: url); request.timeoutInterval = 10
+            request.setValue("MotoPeek/1.0 (iOS; album cover)", forHTTPHeaderField: "User-Agent")
+            URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+                let img = (error == nil && (response as? HTTPURLResponse)?.statusCode == 200) ? data.flatMap { UIImage(data: $0) } : nil
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if self.artFetchKey == key { self.artFetchKey = "" }
+                    guard self.metadata.generation == currentGen, self.availableArt(), self.lastArtKey != key else { return }
+                    if let img = img {
+                        self.transmitAlbumArt(img, key: key)
+                    } else {
+                        self.artServerCooldown[key] = Date().timeIntervalSince1970 + 300  // 5 分钟内不再重复查这首
+                        self.sendSystemArtwork(title: title, artist: artist, key: key)
+                    }
+                }
+            }.resume()
+            return
+        }
+        sendSystemArtwork(title: title, artist: artist, key: key)
+    }
+    private func coverURL(base: String, title: String, artist: String) -> URL? {
+        let root = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard var url = URLComponents(string: root + "/cover") else { return nil }
+        var items = [URLQueryItem(name: "title", value: title), URLQueryItem(name: "artist", value: artist)]
+        let token = Settings.shared.mediaServerTokenInUse
+        if !token.isEmpty { items.append(URLQueryItem(name: "tk", value: token)) }
+        url.queryItems = items
+        return url.url
+    }
+    /// 回退：从系统播放中心取封面（沙盒下常取不到，仅作兜底）
+    private func sendSystemArtwork(title: String, artist: String, key: String) {
         guard let info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
-        // 取一张正方形图，缩放到 128×128。注意 key 是 MPMediaItemPropertyArtwork
-        // （不存在 MPNowPlayingInfoPropertyArtwork）；网易云等第三方也可能直接放 UIImage。
         let size = CGSize(width: 128, height: 128)
         let image: UIImage?
         if let art = info[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork {
-            // 网易云等第三方写入的 MPMediaItemArtwork 对单一尺寸常返回 nil，
-            // 依次尝试多个尺寸和原始 bounds 才取得到封面。
             var candidates: [CGSize] = [size, CGSize(width: 256, height: 256), CGSize(width: 512, height: 512)]
             let b = art.bounds.size
             if b.width > 0, b.height > 0 { candidates.append(CGSize(width: b.width, height: b.height)) }
@@ -126,6 +161,10 @@ final class MusicBridge {
             image = info[MPMediaItemPropertyArtwork] as? UIImage
         }
         guard let img = image else { return }
+        transmitAlbumArt(img, key: key)
+    }
+    private func transmitAlbumArt(_ img: UIImage, key: String) {
+        let size = CGSize(width: 128, height: 128)
         let renderer = UIGraphicsImageRenderer(size: size)
         let square = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
         guard let cg = square.cgImage else { return }

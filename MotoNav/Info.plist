@@ -59,5 +59,10 @@
 	<string>锁屏骑车时继续导航，需要在后台使用位置</string>
 	<key>NSLocationAlwaysUsageDescription</key>
 	<string>锁屏骑车时继续导航，需要在后台使用位置</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 </dict>
 </plist>

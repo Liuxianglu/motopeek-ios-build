@@ -834,6 +834,28 @@ struct ContentView: View {
                     Text(ble.mediaLyricsSupported ? "播放音乐后自动匹配歌词" : "请更新圆屏固件以显示歌词")
                         .font(.caption).foregroundColor(ContentView.cyan)
                 }
+                Text("媒体服务器地址（可选，网易云逐句歌词和真实专辑封面）").font(.caption).foregroundColor(AppTheme.text).padding(.top, 4)
+                HStack {
+                    TextField("https://xxxx.vicp.fun", text: $settings.mediaServerUrl)
+                        .textFieldStyle(.plain).foregroundColor(AppTheme.text)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).disableAutocorrection(true)
+                    if !settings.mediaServerUrl.isEmpty {
+                        Button("清空") { settings.mediaServerUrl = "" }.font(.caption).foregroundColor(ContentView.cyan)
+                    }
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 10).fill(ContentView.bg))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(ContentView.stroke, lineWidth: 1))
+                TextField("访问口令（可选，服务端设了才填）", text: $settings.mediaServerToken)
+                    .textFieldStyle(.plain).foregroundColor(AppTheme.text)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).disableAutocorrection(true)
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(ContentView.bg))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(ContentView.stroke, lineWidth: 1))
+                Text(settings.mediaServerUrlInUse.isEmpty
+                     ? "留空：沿用 LRCLIB 歌词与系统封面；填公司服务器地址改用网易云逐句歌词和真实专辑图。"
+                     : "已启用网易云媒体服务器，失败自动回退默认来源。")
+                    .font(.caption2).foregroundColor(ContentView.sub)
                 Text("先在音乐 App 中播放，再用圆屏切歌或暂停。歌名和歌手由播放器提供。")
                     .font(.caption).foregroundColor(ContentView.sub)
             } else {
