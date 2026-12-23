@@ -34,6 +34,10 @@ struct ContentView: View {
     @AppStorage("voice_rate") private var voiceRate = Double(AVSpeechUtteranceDefaultSpeechRate)
     @AppStorage("voice_pitch") private var voicePitch = 1.0
     @AppStorage("voice_id") private var voiceID = ""
+    // 媒体服务器地址 / 口令：草稿态，点「保存服务器设置」才提交到 Settings
+    @State private var draftServerUrl = Settings.shared.mediaServerUrlInUse
+    @State private var draftServerToken = Settings.shared.mediaServerTokenInUse
+    @State private var serverSaveFlash = false
 
     @State private var query = ""
     @State private var dest: SearchService.Place?
@@ -809,6 +813,13 @@ struct ContentView: View {
         }
     }
 
+    private func saveMediaServerSettings() {
+        settings.mediaServerUrl = draftServerUrl
+        settings.mediaServerToken = draftServerToken
+        serverSaveFlash = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { serverSaveFlash = false }
+    }
+
     // MARK: 圆屏设置
     private var settingsCard: some View {
         CardView {
@@ -836,22 +847,34 @@ struct ContentView: View {
                 }
                 Text("媒体服务器地址（可选，网易云逐句歌词和真实专辑封面）").font(.caption).foregroundColor(AppTheme.text).padding(.top, 4)
                 HStack {
-                    TextField("https://xxxx.vicp.fun", text: $settings.mediaServerUrl)
+                    TextField("https://xxxx.vicp.fun", text: $draftServerUrl)
                         .textFieldStyle(.plain).foregroundColor(AppTheme.text)
                         .keyboardType(.URL).textInputAutocapitalization(.never).disableAutocorrection(true)
-                    if !settings.mediaServerUrl.isEmpty {
-                        Button("清空") { settings.mediaServerUrl = "" }.font(.caption).foregroundColor(ContentView.cyan)
+                    if !draftServerUrl.isEmpty {
+                        Button("清空") { draftServerUrl = "" }.font(.caption).foregroundColor(ContentView.cyan)
                     }
                 }
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 10).fill(ContentView.bg))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(ContentView.stroke, lineWidth: 1))
-                TextField("访问口令（可选，服务端设了才填）", text: $settings.mediaServerToken)
+                TextField("访问口令（可选，服务端设了才填）", text: $draftServerToken)
                     .textFieldStyle(.plain).foregroundColor(AppTheme.text)
                     .keyboardType(.URL).textInputAutocapitalization(.never).disableAutocorrection(true)
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 10).fill(ContentView.bg))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(ContentView.stroke, lineWidth: 1))
+                HStack {
+                    Button("保存服务器设置") { saveMediaServerSettings() }
+                        .font(.subheadline).foregroundColor(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(ContentView.pink))
+                    if serverSaveFlash {
+                        Text("已保存").font(.caption).foregroundColor(ContentView.cyan)
+                    } else if draftServerUrl.trimmingCharacters(in: .whitespacesAndNewlines) != settings.mediaServerUrlInUse
+                              || draftServerToken.trimmingCharacters(in: .whitespacesAndNewlines) != settings.mediaServerTokenInUse {
+                        Text("有未保存的修改").font(.caption).foregroundColor(AppTheme.sub)
+                    }
+                }
                 Text(settings.mediaServerUrlInUse.isEmpty
                      ? "留空：沿用 LRCLIB 歌词与系统封面；填公司服务器地址改用网易云逐句歌词和真实专辑图。"
                      : "已启用网易云媒体服务器，失败自动回退默认来源。")
