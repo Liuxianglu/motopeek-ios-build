@@ -23,14 +23,37 @@ struct LyricsTrack: Equatable {
         url.queryItems = items
         return url.url
     }
+    /// 与 LRCLIB 返回的记录做匹配校验。
+    /// 原实现要求歌名/歌手/专辑全部逐字相同且时长差 ≤2.1 秒，中文歌与
+    /// 现场版/翻唱版几乎必然判负，导致"每首都能匹配到"变成"偶尔能"。
+    /// 现改为：歌名必须相同（去掉括号备注等修饰），歌手/专辑放宽为包含关系，
+    /// 时长差放宽到 4 秒；只要有一路命中即认为匹配成功。
     func matches(title: String, artist: String, album: String, duration: Double) -> Bool {
         func normalized(_ text: String) -> String {
             text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
                 .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
         }
-        return duration.isFinite && abs(self.duration - duration) <= 2.1 && normalized(self.title) == normalized(title)
-            && normalized(self.artist) == normalized(artist)
-            && (self.album.isEmpty || album.isEmpty || normalized(self.album) == normalized(album))
+        /// 去掉 (Live)、【 remix 】、feat. 等修饰后比较
+        func core(_ text: String) -> String {
+            var s = text
+            for token in ["(", "（", "[", "【", "《"] {
+                if let r = s.range(of: token) { s = String(s[s.startIndex..<r.lowerBound]) }
+            }
+            return normalized(s)
+        }
+        guard duration.isFinite, abs(self.duration - duration) <= 4.0 else { return false }
+        let myTitle = normalized(self.title), otherTitle = normalized(title)
+        let myCore = core(self.title), otherCore = core(title)
+        let titleHit = myTitle == otherTitle || myCore == otherCore
+            || (myCore.count >= 2 && otherCore.count >= 2 && (myCore.hasPrefix(otherCore) || otherCore.hasPrefix(myCore)))
+        guard titleHit else { return false }
+        let myArtist = normalized(self.artist), otherArtist = normalized(artist)
+        let artistHit = myArtist.isEmpty || otherArtist.isEmpty || myArtist == otherArtist
+            || myArtist.contains(otherArtist) || otherArtist.contains(myArtist)
+        let myAlbum = normalized(self.album), otherAlbum = normalized(album)
+        let albumHit = myAlbum.isEmpty || otherAlbum.isEmpty || myAlbum == otherAlbum
+            || myAlbum.contains(otherAlbum) || otherAlbum.contains(myAlbum)
+        return artistHit && albumHit
     }
 }
 

@@ -12,6 +12,7 @@ struct ContentView: View {
     @ObservedObject var navi = NaviBridge.shared
     @ObservedObject var independent = WebMotorSession.shared
     @ObservedObject var search = SearchService.shared
+    @StateObject private var motorPlanner = IndependentPlanner()   // 摩托车/自行车/电动车后台规划器（无感，不跳网页）
     @ObservedObject var settings = Settings.shared
     @ObservedObject var weather = Weather.shared
     @ObservedObject var map = MapFeeder.shared
@@ -26,6 +27,8 @@ struct ContentView: View {
     @AppStorage("ui_selected_tab") private var page = 0
     @State private var showWebMotor = false
     @State private var independentMode: IndependentMode = .motorcycle
+    @State private var travelMode: TravelMode = .motorcycle
+    @State private var motorSimSpeed = 60                // 摩托车模拟导航速度
     @State private var showRides = false
     @State private var showScreens=false
     @State private var confirmForgetPhones=false
@@ -43,6 +46,8 @@ struct ContentView: View {
     @State private var dest: SearchService.Place?
     @State private var showNavi = false
     @State private var showKeys = false                 // iOS v0.7 填写地图 Key 页面
+    @State private var showBootPicker = false           // 开机动画选择
+    @State private var showThemePicker = false          // 地图风格选择
     private static var keyPrompted = false              // 这次打开 App 已经提醒过填 key 了
     @State private var shareBusy = false
     @State private var shareStatus = ""
@@ -81,7 +86,7 @@ struct ContentView: View {
                 }.background(Self.bg.ignoresSafeArea()).navigationBarHidden(true)
             }.navigationViewStyle(.stack).id(page)
         }
-        .fullScreenCover(isPresented: $showWebMotor) { WebMotorView(mode:independentMode) }
+        .fullScreenCover(isPresented: $showWebMotor) { WebMotorView(mode: independentMode) }
         .sheet(isPresented: $showRides) { NavigationView { RideHistoryView() } }
         .sheet(isPresented:$showScreens) { screenPicker }
         .sheet(isPresented:$showMapReport){MapSampleReportView()}
@@ -91,6 +96,8 @@ struct ContentView: View {
         } message: {Text("当前手机保留配对，其他手机以后需要重新配对。")}
         .fullScreenCover(isPresented: $showNavi) { NaviScreen() }
         .sheet(isPresented: $showKeys) { KeySetupView() }
+        .sheet(isPresented: $showBootPicker) { bootPicker }
+        .sheet(isPresented: $showThemePicker) { themePicker }
         .sheet(isPresented:$showShareVerification){
             ShareVerificationView(page:AmapShare.findUrl(pendingShare).flatMap{URL(string:$0)}){
                 let text=pendingShare
@@ -201,16 +208,11 @@ struct ContentView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         if page == 0 {
-                            header
-                            cruiseCard
-                            routeButtons
-                            destCard
+                            homePageContent
                         } else if page == 1 {
-                            ridesTabContent
+                            featureTabContent
                         } else if page == 2 {
                             deviceTabContent
-                        } else if page == 4 {
-                            tpmsTabContent
                         } else {
                             settingsTabContent
                         }
@@ -221,6 +223,24 @@ struct ContentView: View {
         }
         .frame(maxWidth: wide ? 1080 : .infinity)
         .frame(maxWidth: .infinity)
+    }
+
+    /// 主页：路线规划入口（巡航 + 车型 + 去哪儿 + 开始导航）
+    private var homePageContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            cruiseCard
+            routeButtons
+            destCard
+        }
+    }
+
+    /// 功能：轨迹 + 胎压 + 常用地点
+    private var featureTabContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ridesTabContent
+            tpmsTabContent
+        }
     }
 
     private var ridesTabContent: some View {
@@ -307,9 +327,30 @@ struct ContentView: View {
             }
             .padding(.top, 8)
             DeviceConnectionCard(
-                displayDestination: { secondaryPage(title: "圆屏显示") { displayCard } },
-                systemDestination: { secondaryPage(title: "圆屏设置") { settingsCard } }
+                displayDestination: { secondaryPage(title: "显示与地图") { themePickerCard; displayCard } },
+                systemDestination: { secondaryPage(title: "开机设置") { bootCard } }
             )
+            ScreenSettingsList { group in
+                secondaryPage(title: group.title) { screenGroupPage(group) }
+            }
+            connectionManagementCard
+        }
+    }
+
+    /// 圆屏分组子页：把各组设置摊开
+    @ViewBuilder
+    private func screenGroupPage(_ group: ScreenSettingGroup) -> some View {
+        switch group {
+        case .display:
+            themePickerCard
+            displayCard
+        case .boot:
+            bootCard
+        case .music:
+            musicCard
+        case .gauge:
+            tpmsTabContent
+        case .connection:
             connectionManagementCard
         }
     }
@@ -386,13 +427,13 @@ struct ContentView: View {
 
     private var routeButtons: some View {
         HStack(spacing: 10) {
-            GlassButton(title: "摩托车路线规划", style: .tinted, tint: Self.pink, compact: true) {
-                if !independent.running { independent.arrived = false }
-                independentMode = .motorcycle; showWebMotor = true
+            GlassButton(title: "摩托车", style: .tinted, tint: Self.pink, compact: true) {
+                travelMode = .motorcycle
+                navi.clearPlan(); motorPlanner.invalidate()
             }
-            GlassButton(title: "自行车路线规划", style: .tinted, tint: Self.cyan, compact: true) {
-                if !independent.running { independent.arrived = false }
-                independentMode = .bicycle; showWebMotor = true
+            GlassButton(title: "自行车", style: .tinted, tint: Self.cyan, compact: true) {
+                travelMode = .bicycle
+                navi.clearPlan(); motorPlanner.invalidate()
             }
         }
     }
@@ -474,9 +515,32 @@ struct ContentView: View {
     }
 
     // MARK: 去哪儿
+    /// 车型：驾车走默认导航，摩托车 / 自行车走网页规划，电动车同摩托车（网页端按机动车处理）
+    private enum TravelMode: String, CaseIterable, Identifiable {
+        case car = "驾车", motorcycle = "摩托车", bicycle = "自行车", ebike = "电动车"
+        var id: String { rawValue }
+    }
+    /// 当前车型是否走摩托车/自行车后台规划（无感网页接口）
+    private var isMotorMode: Bool { travelMode == .motorcycle || travelMode == .bicycle || travelMode == .ebike }
+
     private var destCard: some View {
         CardView {
-            Text("去哪儿").foregroundColor(AppTheme.text).bold()
+            HStack {
+                Text("去哪儿").foregroundColor(AppTheme.text).bold()
+                Spacer()
+                Text(travelMode.rawValue).font(.caption).foregroundColor(ContentView.sub)
+            }
+            // 车型切换（对齐最新 MotoNav：驾车 / 摩托车 / 自行车 / 电动车）
+            Picker("车型", selection: $travelMode) {
+                ForEach(TravelMode.allCases) { m in Text(m.rawValue).tag(m) }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: travelMode) { _ in
+                // 切换车型时清掉旧规划，避免驾车/摩托车方案串台
+                if !navi.navigating && !independent.running {
+                    navi.clearPlan(); motorPlanner.invalidate()
+                }
+            }
             HStack(spacing: 10) {
                 // 只在按键盘上的“搜索”或右边按钮时才查高德（边打字边查太费额度）
                 TextField(addingVia ? "搜索途经点（比如加油站）" : "搜索地点、地址", text: $query)
@@ -556,6 +620,7 @@ struct ContentView: View {
                             dest = nil; query = ""; addingVia = false; shareStatus = ""
                             search.clear()
                             navi.clearPlan()
+                            motorPlanner.invalidate()
                         }
                         .font(.caption).foregroundColor(ContentView.cyan)
                     }
@@ -586,39 +651,78 @@ struct ContentView: View {
                             .font(.caption2).foregroundColor(Color.orange)
                     }
                 }
-                Picker("模拟速度",selection:$navi.preferredSimulationSpeed){ForEach(NavigationSpeed.values,id:\.self){Text("\($0) km/h").tag($0)}}.pickerStyle(.segmented)
-                Toggle("不走高速", isOn: $settings.avoidHighway)
-                    .foregroundColor(AppTheme.text).tint(ContentView.pink)
-                    .onChange(of: settings.avoidHighway) { _ in navi.replan() }
-                if navi.calculating || navi.routeOptions.isEmpty {
-                    Text(navi.calculating ? "正在规划路线…" : Self.userMessage(navi.info)).font(.footnote).foregroundColor(ContentView.sub)
-                }
-                if navi.planFailed && !navi.calculating {   // iOS v0.6 规划失败 / 超时
-                    Button { navi.replan() } label: {
-                        Label("重新规划", systemImage: "arrow.clockwise").font(.subheadline.bold()).foregroundColor(ContentView.cyan)
+                if isMotorMode {
+                    // 摩托车/自行车/电动车：后台规划，方案与导航和驾车一致
+                    if motorPlanner.busy {
+                        Text("正在规划\(travelMode.rawValue)路线…").font(.footnote).foregroundColor(ContentView.sub)
+                    } else if !motorPlanner.message.isEmpty && motorPlanner.routes.isEmpty {
+                        Text(Self.userMessage(motorPlanner.message)).font(.footnote).foregroundColor(ContentView.sub)
                     }
-                }
-                if !navi.routeOptions.isEmpty {
-                    RouteMapView(routes: navi.routeOptions, selected: navi.selectedRouteID,
-                                 ghost: navi.shareRoute?.pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) } ?? [],
-                                 dest: navi.destCoord,
-                                 vias: navi.vias.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) },
-                                 night: settings.paletteNight)
-                        .frame(height: 230)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                    HStack(spacing: 8) {
-                        ForEach(navi.routeOptions) { o in
-                            RouteCard(option: o, selected: o.id == navi.selectedRouteID)
-                                .onTapGesture { navi.select(routeID: o.id) }
+                    if !motorPlanner.routes.isEmpty {
+                        if let selected = motorSelectedRoute {
+                            MotorMap(route: selected, position: nil, overview: true)
+                                .frame(height: 230)
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                            ForEach(Array(motorPlanner.routes.enumerated()), id: \.offset) { i, r in
+                                Button { motorPlanner.selected = i } label: {
+                                    HStack {
+                                        Image(systemName: motorPlanner.selected == i ? "checkmark.circle.fill" : "circle")
+                                            .foregroundColor(motorPlanner.selected == i ? ContentView.pink : ContentView.sub)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text("方案 \(i + 1) · \(NaviBridge.durText(r.seconds))").bold().foregroundColor(AppTheme.text)
+                                            Text(NaviBridge.distText(r.totalMeters)).font(.subheadline).foregroundColor(ContentView.sub)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(14)
+                                    .background(RoundedRectangle(cornerRadius: 14).fill(ContentView.card))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Picker("模拟速度", selection: $motorSimSpeed) {
+                                ForEach(NavigationSpeed.values, id: \.self) { Text("\($0) km/h").tag($0) }
+                            }.pickerStyle(.segmented)
+                            HStack(spacing: 12) {
+                                PillButton(title: "开始导航", color: ContentView.pink) { startMotorNav(simulate: false) }
+                                PillButton(title: "模拟导航", color: AppTheme.accent) { startMotorNav(simulate: true) }
+                            }
                         }
                     }
-                }
-                HStack(spacing: 12) {
-                    PillButton(title: "开始导航", color: ContentView.pink, enabled: navi.routeReady) {
-                        navi.start(emulate: false); showNavi = true
+                } else {
+                    Picker("模拟速度",selection:$navi.preferredSimulationSpeed){ForEach(NavigationSpeed.values,id:\.self){Text("\($0) km/h").tag($0)}}.pickerStyle(.segmented)
+                    Toggle("不走高速", isOn: $settings.avoidHighway)
+                        .foregroundColor(AppTheme.text).tint(ContentView.pink)
+                        .onChange(of: settings.avoidHighway) { _ in navi.replan() }
+                    if navi.calculating || navi.routeOptions.isEmpty {
+                        Text(navi.calculating ? "正在规划路线…" : Self.userMessage(navi.info)).font(.footnote).foregroundColor(ContentView.sub)
                     }
-                    PillButton(title: "模拟导航", color: AppTheme.accent, enabled: navi.routeReady) {
-                        navi.start(emulate: true); showNavi = true
+                    if navi.planFailed && !navi.calculating {   // iOS v0.6 规划失败 / 超时
+                        Button { navi.replan() } label: {
+                            Label("重新规划", systemImage: "arrow.clockwise").font(.subheadline.bold()).foregroundColor(ContentView.cyan)
+                        }
+                    }
+                    if !navi.routeOptions.isEmpty {
+                        RouteMapView(routes: navi.routeOptions, selected: navi.selectedRouteID,
+                                     ghost: navi.shareRoute?.pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) } ?? [],
+                                     dest: navi.destCoord,
+                                     vias: navi.vias.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) },
+                                     night: settings.paletteNight)
+                            .frame(height: 230)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                        HStack(spacing: 8) {
+                            ForEach(navi.routeOptions) { o in
+                                RouteCard(option: o, selected: o.id == navi.selectedRouteID)
+                                    .onTapGesture { navi.select(routeID: o.id) }
+                            }
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        PillButton(title: "开始导航", color: ContentView.pink, enabled: navi.routeReady) {
+                            navi.start(emulate: false); showNavi = true
+                        }
+                        PillButton(title: "模拟导航", color: AppTheme.accent, enabled: navi.routeReady) {
+                            navi.start(emulate: true); showNavi = true
+                        }
                     }
                 }
             }
@@ -630,6 +734,24 @@ struct ContentView: View {
         guard let me = navi.myPosition() else { return nil }
         let d = Int(NaviBridge.distM(me.lat, me.lng, p.lat, p.lng))
         return d >= 1000 ? String(format: "%.1f 公里", Double(d) / 1000) : "\(d) 米"
+    }
+
+    /// 当前选中的摩托车/自行车路线
+    private var motorSelectedRoute: MotorRoute? {
+        motorPlanner.routes.indices.contains(motorPlanner.selected) ? motorPlanner.routes[motorPlanner.selected] : nil
+    }
+
+    /// 开始摩托车/自行车导航（复用 WebMotorSession，无网页 UI，进入导航视图）
+    private func startMotorNav(simulate: Bool) {
+        guard let route = motorSelectedRoute else { return }
+        guard !navi.navigating, !navi.cruising, !independent.running else {
+            motorPlanner.message = "请先结束当前导航或巡航"; return
+        }
+        History.shared.add(SearchService.Place(name: route.request.end.name, address: "", lat: route.request.end.lat, lng: route.request.end.lng))
+        MotorPlanHistory.shared.save(route)
+        independentMode = route.request.bicycle ? .bicycle : .motorcycle
+        independent.start(route, simulate: simulate, simulationSpeed: motorSimSpeed)
+        showWebMotor = true
     }
 
     /// 剩余秒数 → 到达时间“18:52”
@@ -655,6 +777,16 @@ struct ContentView: View {
         shareStatus = ""
         History.shared.add(p)
         if needAmapKey() { return }
+        if travelMode == .motorcycle || travelMode == .bicycle || travelMode == .ebike {
+            // 摩托车 / 自行车 / 电动车：后台调高德摩托车/骑行路线接口（无感，不跳网页），
+            // 方案列表和驾车一样显示在本页，开始导航时直接进入导航。
+            let mode: IndependentMode = travelMode == .bicycle ? .bicycle : .motorcycle
+            motorPlanner.invalidate()
+            motorPlanner.end = MotorPoint(lat: p.lat, lng: p.lng, name: p.name)
+            motorPlanner.start = nil                       // 用当前位置
+            motorPlanner.plan(mode)
+            return
+        }
         navi.plan(toLat: p.lat, lng: p.lng)
     }
 
@@ -821,26 +953,115 @@ struct ContentView: View {
     }
 
     // MARK: 圆屏设置
-    private var settingsCard: some View {
+    /// 开机设置：开机动画选择卡（可扩展多个动画）+ 亮度 + 圆屏方向
+    private var bootCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            CardView {
+                Text("开机动画").foregroundColor(AppTheme.text).bold()
+                Text("开机时圆屏播放的品牌动画。固件目前内置 MotoPeek 默认动画，后续可增加更多。")
+                    .font(.caption).foregroundColor(AppTheme.sub)
+                Button { showBootPicker = true } label: {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 12).fill(ContentView.cyan.opacity(0.16))
+                            Image(systemName: "power").font(.system(size: 20, weight: .semibold)).foregroundColor(ContentView.cyan)
+                        }
+                        .frame(width: 56, height: 56)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(Settings.bootBrands[safeBootIndex])
+                                .font(.system(size: 17, weight: .semibold)).foregroundColor(AppTheme.text)
+                            Text(settings.bootStatus.isEmpty ? "点此选择" : settings.bootStatus)
+                                .font(.caption).foregroundColor(AppTheme.sub)
+                        }
+                        Spacer()
+                        Text("选择").font(.subheadline.weight(.semibold)).foregroundColor(ContentView.cyan)
+                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundColor(AppTheme.sub)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            CardView {
+                Text("亮度").foregroundColor(AppTheme.text).bold()
+                Toggle("亮度跟着昼夜自动调", isOn: $settings.brightAuto).foregroundColor(AppTheme.text).tint(ContentView.pink)
+                if settings.brightAuto {
+                    HStack {
+                        Text("白天").foregroundColor(AppTheme.text)
+                        Slider(value: $settings.brightDay, in: 5...255, step: 5).tint(ContentView.pink)
+                        Text("\(Int(settings.brightDay))").font(.caption).foregroundColor(AppTheme.sub).frame(width: 34)
+                    }
+                    HStack {
+                        Text("夜间").foregroundColor(AppTheme.text)
+                        Slider(value: $settings.brightNight, in: 5...255, step: 5).tint(ContentView.pink)
+                        Text("\(Int(settings.brightNight))").font(.caption).foregroundColor(AppTheme.sub).frame(width: 34)
+                    }
+                    if !settings.brightDesc.isEmpty { Text(settings.brightDesc).font(.caption2).foregroundColor(AppTheme.sub) }
+                } else {
+                    HStack {
+                        Text("亮度").foregroundColor(AppTheme.text)
+                        Slider(value: $settings.brightness, in: 5...255, step: 5).tint(ContentView.pink)
+                        Text("\(Int(settings.brightness))").font(.caption).foregroundColor(AppTheme.sub).frame(width: 34)
+                    }
+                }
+                Text("圆屏方向").foregroundColor(AppTheme.text).padding(.top, 6)
+                RotationDial(degrees: $settings.rotationDeg)      // 按住圆盘转动调角度
+                Text("拖动圆盘调整方向，粉色指针代表画面上方。")
+                    .font(.caption2).foregroundColor(AppTheme.sub)
+            }
+        }
+    }
+
+    /// 开机动画选择弹窗
+    private var bootPicker: some View {
+        NavigationStack {
+            List {
+                ForEach(Settings.bootBrands.indices, id: \.self) { i in
+                    Button {
+                        settings.bootBrand = i
+                        showBootPicker = false
+                    } label: {
+                        HStack {
+                            Text(Settings.bootBrands[i]).foregroundColor(AppTheme.text)
+                            Spacer()
+                            if i == safeBootIndex {
+                                Image(systemName: "checkmark").foregroundColor(ContentView.cyan)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("开机动画")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { showBootPicker = false }
+                }
+            }
+        }
+    }
+
+    private var safeBootIndex: Int {
+        let i = settings.bootBrand
+        return (i >= 0 && i < Settings.bootBrands.count) ? i : 0
+    }
+
+    /// 音乐控制：HID 开关 + 逐句歌词 + 媒体服务器
+    private var musicCard: some View {
         CardView {
-            Text("圆屏设置").foregroundColor(AppTheme.text).bold()
-            Picker("开机动画", selection: $settings.bootBrand) {
-                ForEach(Settings.bootBrands.indices, id: \.self) { i in Text(Settings.bootBrands[i]).tag(i) }
-            }.tint(ContentView.cyan)
-            Text(settings.bootStatus).font(.caption).foregroundColor(ContentView.sub)
+            Text("音乐控制").foregroundColor(AppTheme.text).bold()
             Toggle("音乐控制", isOn: $settings.musicHID).foregroundColor(AppTheme.text).tint(ContentView.pink)
             if settings.musicHID {
                 Text(ble.mediaHIDSupported
                      ? (ble.mediaHIDReady && ble.mediaHIDMode ? "媒体按键已就绪" : ble.mediaAMSControls > 0 && ble.mediaHIDMode ? "音乐控制已就绪" : "请在 iPhone 设置 → 蓝牙中配对 MotoPeek；按圆屏配对码提示完成")
                      : "请连接圆屏并更新到支持音乐控制的固件")
-                    .font(.caption).foregroundColor(ContentView.sub)
+                    .font(.caption).foregroundColor(AppTheme.sub)
                 if !ble.mediaSongInfo.isEmpty {
                     Text(ble.mediaSongInfo).font(.caption).foregroundColor(ContentView.cyan)
                 }
                 Toggle("显示逐句歌词", isOn: $settings.musicLyrics).foregroundColor(AppTheme.text).tint(ContentView.pink)
                 Text("开启后自动匹配歌词，未匹配到时显示歌名和歌手。")
-                    .font(.caption).foregroundColor(ContentView.sub)
-                if !settings.musicLyrics && ble.mediaLyricsActive { Text("正在关闭圆屏歌词…").font(.caption).foregroundColor(ContentView.sub) }
+                    .font(.caption).foregroundColor(AppTheme.sub)
+                if !settings.musicLyrics && ble.mediaLyricsActive { Text("正在关闭圆屏歌词…").font(.caption).foregroundColor(AppTheme.sub) }
                 if settings.musicLyrics {
                     Text(ble.mediaLyricsSupported ? "播放音乐后自动匹配歌词" : "请更新圆屏固件以显示歌词")
                         .font(.caption).foregroundColor(ContentView.cyan)
@@ -876,39 +1097,115 @@ struct ContentView: View {
                     }
                 }
                 Text(settings.mediaServerUrlInUse.isEmpty
-                     ? "留空：沿用 LRCLIB 歌词与系统封面；填公司服务器地址改用网易云逐句歌词和真实专辑图。"
+                     ? "留空：沿用 LRCLIB 歌词与系统封面；填服务器地址改用网易云逐句歌词和真实专辑图。"
                      : "已启用网易云媒体服务器，失败自动回退默认来源。")
-                    .font(.caption2).foregroundColor(ContentView.sub)
+                    .font(.caption2).foregroundColor(AppTheme.sub)
                 Text("先在音乐 App 中播放，再用圆屏切歌或暂停。歌名和歌手由播放器提供。")
-                    .font(.caption).foregroundColor(ContentView.sub)
+                    .font(.caption).foregroundColor(AppTheme.sub)
             } else {
                 Button("授权 Apple Music 圆屏控制") { MusicBridge.shared.authorize() }
                     .foregroundColor(ContentView.cyan)
             }
-            Text("巡航连续停车 10 分钟后自动结束。")
-                .font(.caption).foregroundColor(ContentView.sub)
-            Text("圆屏方向").foregroundColor(AppTheme.text).padding(.top, 6)
-            RotationDial(degrees: $settings.rotationDeg)      // iOS v0.5.1 按住圆盘转动调角度
-            Text("拖动圆盘调整方向，粉色指针代表画面上方。")
-                .font(.caption2).foregroundColor(ContentView.sub)
-            Toggle("亮度跟着昼夜自动调", isOn: $settings.brightAuto).foregroundColor(AppTheme.text).tint(ContentView.pink)
-            if settings.brightAuto {
-                HStack {
-                    Text("白天").foregroundColor(AppTheme.text)
-                    Slider(value: $settings.brightDay, in: 5...255, step: 5).tint(ContentView.pink)
-                    Text("\(Int(settings.brightDay))").font(.caption).foregroundColor(ContentView.sub).frame(width: 34)
+        }
+    }
+
+    /// 地图风格：卡片式选择（对齐最新 MotoNav「地图风格 + 更换」）
+    private var themePickerCard: some View {
+        CardView {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("地图风格").foregroundColor(AppTheme.text).bold()
+                    Text(Settings.themeName(settings.theme)).font(.caption).foregroundColor(ContentView.sub)
                 }
-                HStack {
-                    Text("夜间").foregroundColor(AppTheme.text)
-                    Slider(value: $settings.brightNight, in: 5...255, step: 5).tint(ContentView.pink)
-                    Text("\(Int(settings.brightNight))").font(.caption).foregroundColor(ContentView.sub).frame(width: 34)
+                Spacer()
+                Button("更换") { showThemePicker = true }
+                    .font(.subheadline.bold()).foregroundColor(ContentView.cyan)
+            }
+            Text(Settings.themeDesc(settings.theme)).font(.caption2).foregroundColor(ContentView.sub)
+            // 当前风格的迷你配色预览
+            HStack(spacing: 6) {
+                themeSwatch(color: themeColor(settings.theme, slot: .block), label: "街区")
+                themeSwatch(color: themeColor(settings.theme, slot: .road), label: "道路")
+                themeSwatch(color: themeColor(settings.theme, slot: .park), label: "绿地")
+                themeSwatch(color: themeColor(settings.theme, slot: .water), label: "水面")
+                themeSwatch(color: themeColor(settings.theme, slot: .route), label: "路线")
+            }
+        }
+    }
+
+    private enum ThemeSlot { case block, road, park, water, route }
+
+    /// 用和固件 MapState.h 一致的 16 位色，还原各风格主色预览
+    private func themeColor(_ t: Int, slot: ThemeSlot) -> Color {
+        // 与固件 THEMES[] 对齐（block/road/park/water/route）
+        let day: [Int: (UInt16, UInt16, UInt16, UInt16, UInt16)] = [
+            0:  (0xDEFB, 0x3186, 0x5DEB, 0x4C9B, 0x249F),
+            1:  (0xE6D9, 0x3187, 0x760D, 0x4E3B, 0xF258),
+            2:  (0x3A08, 0x9D15, 0x4327, 0x2A8F, 0xA2DF),
+            5:  (0x0000, 0x8410, 0x0000, 0x0000, 0xFFFF),
+            11: (0x0146, 0x0000, 0x0000, 0x0000, 0xFFF0),
+        ]
+        let c = day[t] ?? day[1]!
+        let v: UInt16
+        switch slot {
+        case .block: v = c.0; case .road: v = c.1; case .park: v = c.2
+        case .water: v = c.3; case .route: v = c.4
+        }
+        let r = Double((v >> 11) & 0x1F) / 31.0
+        let g = Double((v >> 5) & 0x3F) / 63.0
+        let b = Double(v & 0x1F) / 31.0
+        return Color(red: r, green: g, blue: b)
+    }
+
+    private func themeSwatch(color: Color, label: String) -> some View {
+        VStack(spacing: 3) {
+            RoundedRectangle(cornerRadius: 5).fill(color)
+                .frame(width: 34, height: 20)
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(ContentView.stroke, lineWidth: 1))
+            Text(label).font(.system(size: 9)).foregroundColor(ContentView.sub)
+        }
+    }
+
+    /// 地图风格选择弹窗
+    private var themePicker: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Settings.themeOrder, id: \.self) { t in
+                        Button {
+                            settings.theme = t
+                            showThemePicker = false
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(Settings.themeName(t)).font(.headline).foregroundColor(AppTheme.text)
+                                    Text(Settings.themeDesc(t)).font(.caption).foregroundColor(ContentView.sub)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                Spacer()
+                                if settings.theme == t {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(ContentView.pink)
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 14).fill(ContentView.bg))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(
+                                settings.theme == t ? ContentView.pink : ContentView.stroke,
+                                lineWidth: settings.theme == t ? 2 : 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                if !settings.brightDesc.isEmpty { Text(settings.brightDesc).font(.caption2).foregroundColor(ContentView.sub) }
-            } else {
-                HStack {
-                    Text("亮度").foregroundColor(AppTheme.text)
-                    Slider(value: $settings.brightness, in: 5...255, step: 5).tint(ContentView.pink)
-                    Text("\(Int(settings.brightness))").font(.caption).foregroundColor(ContentView.sub).frame(width: 34)
+                .padding(16)
+            }
+            .background(ContentView.bg.ignoresSafeArea())
+            .navigationTitle("地图风格")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showThemePicker = false }
                 }
             }
         }
@@ -921,18 +1218,9 @@ struct ContentView: View {
             Picker("预判", selection: $settings.leadMs) {
                 Text("关闭").tag(0); Text("0.3秒").tag(300); Text("0.6秒").tag(600)
             }.pickerStyle(.segmented)
-            HStack {
-                Text("风格").foregroundColor(AppTheme.text)
-                Spacer()
-                Picker("风格", selection: $settings.theme) {
-                    ForEach(Settings.themeOrder, id: \.self) { t in Text(Settings.themeName(t)).tag(t) }
-                }
-                .tint(ContentView.cyan)
-            }
-            Text(Settings.themeDesc(settings.theme)).font(.caption2).foregroundColor(ContentView.sub)
             Toggle("小地图", isOn: $settings.mapOn).foregroundColor(AppTheme.text).tint(ContentView.pink)
             if settings.mapOn {
-                if settings.mapSource == MapFeeder.SRC_AMAP && settings.theme == 1 {
+                if settings.mapSource == MapFeeder.SRC_AMAP && Settings.themeSupportsBuildings(settings.theme) {
                     Toggle("俯视建筑轮廓", isOn: $settings.buildings).foregroundColor(AppTheme.text).tint(ContentView.pink)
                     if ble.isReady && !ble.buildingsSupported {
                         Text("当前圆屏暂不支持建筑轮廓，将显示普通地图。")
@@ -1164,10 +1452,11 @@ func hideKeyboard() {
 }
 
 enum TabSpec {
-    static let count=5
-    static let titles=["导航","轨迹","圆屏","我的","胎压"]
-    static let icons=["location.north","map","circle.circle","person","car.circle"]
-    static let fillIcons=["location.north.fill","map.fill","circle.circle.fill","person.fill","car.circle.fill"]
+    /// 主页 / 功能 / 圆屏 / 我的（与最新 MotoNav 一致的四栏结构）
+    static let count=4
+    static let titles=["主页","功能","圆屏","我的"]
+    static let icons=["house","square.grid.2x2","circle.circle","person"]
+    static let fillIcons=["house.fill","square.grid.2x2.fill","circle.circle.fill","person.fill"]
 }
 enum TabLayout {
     static func isWide(size:CGSize,hSizeClass:UserInterfaceSizeClass?)->Bool {size.width>=700}

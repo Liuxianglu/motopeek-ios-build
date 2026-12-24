@@ -34,6 +34,13 @@ final class Settings: ObservableObject {
         default: return "暖沙色街区、粉紫路线（默认）"
         }
     }
+    /// 该风格是否有标准栅格底图（能带楼块轮廓）。排除：极简黑白(5)、龙珠雷达(11)、卫星图(10)。
+    static func themeSupportsBuildings(_ t: Int) -> Bool {
+        switch t {
+        case 5, 10, 11: return false
+        default: return true
+        }
+    }
 
     static let bootBrands = ["MotoPeek 默认", "本田 Honda", "雅马哈 Yamaha", "铃木 Suzuki", "川崎 Kawasaki", "宝马 BMW", "杜卡迪 Ducati", "KTM", "凯旋 Triumph", "哈雷 Harley-Davidson", "阿普利亚 Aprilia", "春风 CFMOTO", "钱江 QJMOTOR", "无极 VOGE", "升仕 ZONTES", "贝纳利 Benelli", "皇家恩菲尔德 Royal Enfield", "关闭开机动画"]
     @Published var bootBrand = UserDefaults.standard.integer(forKey: "boot_brand") {
@@ -56,6 +63,7 @@ final class Settings: ObservableObject {
             if oldValue != theme {
                 MapSampleReport.shared.failIfWaiting("风格已切换，请重新生成对照图。")
                 MapFeeder.shared.resetChunk()
+                syncBuildingContinuity()      // 楼块能力随主题变化（罪恶都市/原版等支持，极简/龙珠/卫星不支持）
             }
         }
     }
@@ -69,7 +77,7 @@ final class Settings: ObservableObject {
         }
     }
     @Published var buildings: Bool = MapDefaults.buildings() {
-        didSet { ud.set(buildings, forKey: "map_buildings"); MapFeeder.shared.resetChunk() }
+        didSet { ud.set(buildings, forKey: "map_buildings"); MapFeeder.shared.resetChunk(); syncBuildingContinuity() }
     }
     @Published private(set) var mapSource: Int { didSet { ud.set(mapSource, forKey: "map_src"); MapFeeder.shared.resetChunk() } }
     /// 走过的路线：1 变灰，2 擦除
@@ -219,7 +227,7 @@ final class Settings: ObservableObject {
 
     /// 连上圆屏时把所有设置发一遍
     func syncBuildingContinuity() {
-        BleLink.shared.send(theme==1 && buildings && mapOn && mapSource==MapFeeder.SRC_AMAP ? "#BC,1":"#BC,0")
+        BleLink.shared.send(Self.themeSupportsBuildings(theme) && buildings && mapOn && mapSource==MapFeeder.SRC_AMAP ? "#BC,1":"#BC,0")
     }
     func pushAll() {
         let b = BleLink.shared

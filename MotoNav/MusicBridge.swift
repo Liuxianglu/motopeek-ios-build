@@ -1,5 +1,4 @@
 import Foundation
-import MediaPlayer
 
 /// HID controls the active player; AMS metadata arrives from the round screen.
 /// The optional App control mode uses the system Music player.
@@ -11,11 +10,20 @@ final class MusicBridge {
     private var lastState = ""
     private var lastArtKey = ""
     private var artFetchKey = ""
-    private var artServerCooldown: [String: TimeInterval] = [:]
     private var artRetryTimer: Timer?
     private var lyricsSync = LyricsDisplaySync()
     private var replay=MediaMetadataReplay()
     private(set) var metadata = AMSMetadata()
+
+    // MARK: - 专辑封面缓存（让切歌后半秒内出图）
+    /// 已成功取到的封面：key -> 图片二进制。切回同一首歌直接秒发，不再联网。
+    private var artCache: [String: Data] = [:]
+    /// 取不到的歌：key -> 失效时间。避免每 1.5 秒重复打服务器。
+    private var artMisses: [String: TimeInterval] = [:]
+    private var artCacheOrder: [String] = []
+    private let artCacheLimit = 32
+    private let artMissTTL: TimeInterval = 600
+
     init() { startArtRetry() }
     func receiveAMS(_ data: Data) {
         let generation=metadata.generation
@@ -25,7 +33,7 @@ final class MusicBridge {
         refresh()
     }
     func resetAMS() {
-        metadata.reset(); replay.reset(); lyricsSync.reset(); LyricsBridge.shared.stop(); lastText = ""; lastState = ""; lastArtKey = ""; artFetchKey = ""; artServerCooldown.removeAll()
+        metadata.reset(); replay.reset(); lyricsSync.reset(); LyricsBridge.shared.stop(); lastText = ""; lastState = ""; lastArtKey = ""; artFetchKey = ""
         BleLink.shared.mediaSongInfo = ""
     }
     func syncMode() {
@@ -56,7 +64,7 @@ final class MusicBridge {
     /// 且 MPMediaItemArtwork.image(at:) 对某些尺寸返回 nil。定时补发直到真实封面送达。
     private func startArtRetry() {
         guard artRetryTimer == nil else { return }
-        artRetryTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        artRetryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.retryAlbumArt()
         }
     }
@@ -110,26 +118,38 @@ final class MusicBridge {
     // MARK: - 真实专辑封面 → 圆屏（bulk type 5，128×128 RGB565 大端）
     /// 优先走自建服务器按歌名查封面（绕开 iOS 读不到别家 App 封面的沙盒限制），
     /// 失败或没配地址时回退系统 MPNowPlayingInfoCenter 封面。
+    /// 命中本地缓存时立刻发送（切歌后半秒内出图）。
     private func sendAlbumArt(title: String, artist: String) {
-        let key = title + "|" + artist
+        let key = artKey(title: title, artist: artist)
         guard availableArt(), key != lastArtKey else { return }
+
+        // ① 本地缓存命中：立即发送，不联网
+        if let data = artCache[key] {
+            transmitAlbumArtData(data, key: key)
+            return
+        }
+        // ② 负缓存：这首歌刚查过没有，不重复打服务器
+        if (artMisses[key] ?? 0) > Date().timeIntervalSince1970 { return }
+        // ③ 正在请求中
+        guard artFetchKey != key else { return }
+
         let base = Settings.shared.mediaServerUrlInUse
         if !base.isEmpty, let url = coverURL(base: base, title: title, artist: artist) {
-            guard artFetchKey != key, (artServerCooldown[key] ?? 0) < Date().timeIntervalSince1970 else { return }
             artFetchKey = key
             let currentGen = metadata.generation
-            var request = URLRequest(url: url); request.timeoutInterval = 10
+            var request = URLRequest(url: url); request.timeoutInterval = 6
             request.setValue("MotoPeek/1.0 (iOS; album cover)", forHTTPHeaderField: "User-Agent")
             URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-                let img = (error == nil && (response as? HTTPURLResponse)?.statusCode == 200) ? data.flatMap { UIImage(data: $0) } : nil
+                let ok = (error == nil && (response as? HTTPURLResponse)?.statusCode == 200)
+                let bytes = ok ? data : nil
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if self.artFetchKey == key { self.artFetchKey = "" }
                     guard self.metadata.generation == currentGen, self.availableArt(), self.lastArtKey != key else { return }
-                    if let img = img {
+                    if let bytes = bytes, let img = UIImage(data: bytes) {
                         self.transmitAlbumArt(img, key: key)
                     } else {
-                        self.artServerCooldown[key] = Date().timeIntervalSince1970 + 300  // 5 分钟内不再重复查这首
+                        self.artMisses[key] = Date().timeIntervalSince1970 + self.artMissTTL
                         self.sendSystemArtwork(title: title, artist: artist, key: key)
                     }
                 }
@@ -137,6 +157,10 @@ final class MusicBridge {
             return
         }
         sendSystemArtwork(title: title, artist: artist, key: key)
+    }
+    /// 缓存键：忽略大小写与多余空白，避免同一首歌因写法差异重复下载
+    private func artKey(title: String, artist: String) -> String {
+        (title + "|" + artist).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     }
     private func coverURL(base: String, title: String, artist: String) -> URL? {
         let root = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -163,16 +187,44 @@ final class MusicBridge {
         guard let img = image else { return }
         transmitAlbumArt(img, key: key)
     }
+    /// 封面统一处理：等比放大 + 居中裁切（不拉伸变形）→ 128×128 RGB565 → 缓存 → 发送
     private func transmitAlbumArt(_ img: UIImage, key: String) {
-        let size = CGSize(width: 128, height: 128)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        let square = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
-        guard let cg = square.cgImage else { return }
+        guard let data = Self.encodeAlbumArt(img) else { return }
+        cacheArt(key: key, data: data)
+        transmitAlbumArtData(data, key: key)
+    }
+    private func transmitAlbumArtData(_ data: Data, key: String) {
+        lastArtKey = key
+        artMisses.removeValue(forKey: key)
+        // 固件只取 bulk 头的低 8 位作为 id，这里必须限制在 0~255，避免不同歌撞 id
+        let artId = abs(key.hashValue % 256)
+        BleLink.shared.sendBulk(type: 5, id: artId, data: data)
+    }
+    private func cacheArt(key: String, data: Data) {
+        if artCache[key] == nil { artCacheOrder.append(key) }
+        artCache[key] = data
+        while artCacheOrder.count > artCacheLimit {
+            let oldest = artCacheOrder.removeFirst()
+            artCache.removeValue(forKey: oldest)
+        }
+    }
+    /// 等比缩放并居中裁切到正方形，再转 RGB565
+    private static func encodeAlbumArt(_ img: UIImage) -> Data? {
+        let side: CGFloat = 128
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+        let square = renderer.image { _ in
+            let w = img.size.width, h = img.size.height
+            guard w > 0, h > 0 else { return }
+            let scale = max(side / w, side / h)          // 放大到覆盖整块（contain 之外的 cover）
+            let dw = w * scale, dh = h * scale
+            img.draw(in: CGRect(x: (side - dw) / 2, y: (side - dh) / 2, width: dw, height: dh))
+        }
+        guard let cg = square.cgImage else { return nil }
         let w = 128, h = 128
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         guard let ctx = CGContext(data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                   space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         var rgb565 = Data(); rgb565.reserveCapacity(w * h * 2)
         for i in 0..<(w * h) {
@@ -180,13 +232,19 @@ final class MusicBridge {
             let v = UInt16(((Int(r) & 0xF8) << 8) | ((Int(g) & 0xFC) << 3) | (Int(b) >> 3))
             rgb565.append(UInt8(v >> 8)); rgb565.append(UInt8(v & 0xFF))
         }
-        lastArtKey = key
-        let artId = abs(key.hashValue % 65536)
-        BleLink.shared.sendBulk(type: 5, id: artId, data: rgb565)
+        return rgb565
     }
     private func availableArt() -> Bool {
         // 音乐页可见且蓝牙就绪时才发，避免无谓传输
         return BleLink.shared.isReady && BleLink.shared.verified
+    }
+    /// 圆屏重连后补发缓存里的封面（不必重新下载）
+    func resendCachedCover() {
+        guard let title = metadata.title.isEmpty ? nil : metadata.title,
+              let key = artCache.keys.first(where: { $0.hasPrefix(title.lowercased()) }) else { return }
+        guard let data = artCache[key] else { return }
+        lastArtKey = ""
+        transmitAlbumArtData(data, key: key)
     }
     func handle(_ action: String) {
         if action == "Q", Settings.shared.musicHID { pollMetadata(force:true) }
@@ -205,7 +263,7 @@ final class MusicBridge {
         default: wasPlaying ? player.pause() : player.play()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            let changed = action == "T" ? (self.player.playbackState == .playing) != wasPlaying : self.player.nowPlayingItem?.persistentID != before
+            let changed = (self.player.playbackState == .playing) != wasPlaying || self.player.nowPlayingItem?.persistentID != before
             BleLink.shared.sendOnce(changed ? "#ZACK,3" : "#ZACK,4")
             self.refresh(force: true)
         }

@@ -284,7 +284,11 @@ static void handleCommand(const char *line) {
     // #p 只更新车标位姿，绝不激活导航页。页面激活由 S 方向串 / #z 巡航 / #e / #NV 负责。
     // 手机 App 待机时系统定位仍会持续下发 #p，若在此置 nav.active=true，
     // 会把马里奥主页（nav.active=false）误切成导航地图——即"没点导航却自动跳导航页"。
-    navMapSetPose(atoi(f[1]), atoi(f[2]), atoi(f[3]), constrain(atoi(f[4]), 0, 359), constrain(atoi(f[5]), -1, 300));
+    // v1.5.20：#p 航向取模归一化到 0..359。以前 constrain(-90,0,359)=0，
+    // App 用 atan2 算出的朝西/西南负角全被截成「正北」，底图转几下就卡住不转。
+    // 取模既兼容 0..359 的正常值，也兼容 atan2 的 -180..180（以及任何越界值）。
+    int pHdg = atoi(f[4]) % 360; if (pHdg < 0) pHdg += 360;
+    navMapSetPose(atoi(f[1]), atoi(f[2]), atoi(f[3]), pHdg, constrain(atoi(f[5]), -1, 300));
     nav.speed = atoi(f[5]);
     if (nav.active) { nav.dirty = true; app.dirty = true; }
     return;
@@ -292,7 +296,8 @@ static void handleCommand(const char *line) {
   // 老版经纬度位姿兼容（#p,lat*1e7,lng*1e7,hdg,kmh）
   if (!strcmp(f[0], "#p") && n >= 5) {
     poseLat = atoi(f[1]); poseLng = atoi(f[2]);
-    poseHdg = constrain(atoi(f[3]), 0, 359);
+    int oHdg = atoi(f[3]) % 360; if (oHdg < 0) oHdg += 360;   // v1.5.20 同新分支：负角取模，别截成 0
+    poseHdg = oHdg;
     nav.speed = constrain(atoi(f[4]), -1, 300);
     poseValid = true; poseAt = millis(); nav.dirty = true;
     return;

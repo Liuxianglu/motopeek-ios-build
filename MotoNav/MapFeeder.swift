@@ -93,7 +93,7 @@ final class MapFeeder: ObservableObject {
     private var lastCoverageTrace = Date.distantPast
     private var renderingAvailable=true
     private var canCapture:Bool {renderingAvailable && UIApplication.shared.applicationState == .active}
-    private var buildingMode: Bool { Settings.shared.theme == 1 && Settings.shared.mapSource == Self.SRC_AMAP && Settings.shared.buildings && BleLink.shared.buildingsSupported }
+    private var buildingMode: Bool { Settings.themeSupportsBuildings(Settings.shared.theme) && Settings.shared.mapSource == Self.SRC_AMAP && Settings.shared.buildings && BleLink.shared.buildingsSupported }
 
 
     private var enabled: Bool { Settings.shared.mapOn }
