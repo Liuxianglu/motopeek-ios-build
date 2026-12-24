@@ -1,4 +1,5 @@
 import Foundation
+import MediaPlayer
 
 /// HID controls the active player; AMS metadata arrives from the round screen.
 /// The optional App control mode uses the system Music player.
