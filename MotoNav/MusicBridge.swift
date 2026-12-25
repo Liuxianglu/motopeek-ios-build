@@ -1,5 +1,7 @@
 import Foundation
 import MediaPlayer
+import CoreImage
+import UIKit
 
 /// HID controls the active player; AMS metadata arrives from the round screen.
 /// The optional App control mode uses the system Music player.
@@ -19,6 +21,8 @@ final class MusicBridge {
     // MARK: - 专辑封面缓存（让切歌后半秒内出图）
     /// 已成功取到的封面：key -> 图片二进制。切回同一首歌直接秒发，不再联网。
     private var artCache: [String: Data] = [:]
+    /// 整屏模糊背景缓存：key -> RGB565（专辑封面高斯模糊+压暗），随清晰封面一起缓存
+    private var blurCache: [String: Data] = [:]
     /// 取不到的歌：key -> 失效时间。避免每 1.5 秒重复打服务器。
     private var artMisses: [String: TimeInterval] = [:]
     private var artCacheOrder: [String] = []
@@ -189,10 +193,13 @@ final class MusicBridge {
         transmitAlbumArt(img, key: key)
     }
     /// 封面统一处理：等比放大 + 居中裁切（不拉伸变形）→ 128×128 RGB565 → 缓存 → 发送
+    /// 同时生成一张高斯模糊+压暗的整屏背景图（type 6），对齐最新 MotoNav 的音乐页：
+    /// 整屏铺实时专辑模糊图，中间唱片上是清晰的封面。
     private func transmitAlbumArt(_ img: UIImage, key: String) {
         guard let data = Self.encodeAlbumArt(img) else { return }
         cacheArt(key: key, data: data)
         transmitAlbumArtData(data, key: key)
+        sendBlurArt(for: img, key: key)
     }
     private func transmitAlbumArtData(_ data: Data, key: String) {
         lastArtKey = key
@@ -200,6 +207,21 @@ final class MusicBridge {
         // 固件只取 bulk 头的低 8 位作为 id，这里必须限制在 0~255，避免不同歌撞 id
         let artId = abs(key.hashValue % 256)
         BleLink.shared.sendBulk(type: 5, id: artId, data: data)
+        // 缓存命中路径：模糊背景已随清晰封面一起缓存，直接补发
+        if let blur = blurCache[key] {
+            BleLink.shared.sendBulk(type: 6, id: artId, data: blur)
+        }
+    }
+    /// 生成并下发整屏模糊背景（type 6）
+    private func sendBlurArt(for img: UIImage, key: String) {
+        let artId = abs(key.hashValue % 256)
+        if let blur = blurCache[key] {
+            BleLink.shared.sendBulk(type: 6, id: artId, data: blur)
+            return
+        }
+        guard let blur = Self.encodeAlbumBlur(img) else { return }
+        blurCache[key] = blur
+        BleLink.shared.sendBulk(type: 6, id: artId, data: blur)
     }
     private func cacheArt(key: String, data: Data) {
         if artCache[key] == nil { artCacheOrder.append(key) }
@@ -207,6 +229,7 @@ final class MusicBridge {
         while artCacheOrder.count > artCacheLimit {
             let oldest = artCacheOrder.removeFirst()
             artCache.removeValue(forKey: oldest)
+            blurCache.removeValue(forKey: oldest)
         }
     }
     /// 等比缩放并居中裁切到正方形，再转 RGB565
@@ -231,6 +254,43 @@ final class MusicBridge {
         for i in 0..<(w * h) {
             let r = rgba[i*4], g = rgba[i*4+1], b = rgba[i*4+2]
             let v = UInt16(((Int(r) & 0xF8) << 8) | ((Int(g) & 0xFC) << 3) | (Int(b) >> 3))
+            rgb565.append(UInt8(v >> 8)); rgb565.append(UInt8(v & 0xFF))
+        }
+        return rgb565
+    }
+    /// 整屏背景：封面 cover 裁切 → 高斯模糊 → 压暗 24% → RGB565
+    /// 对齐最新 MotoNav 音乐页：整屏是实时专辑模糊图，中间唱片上是清晰封面。
+    private static let blurSide: CGFloat = 160
+    private static let blurContext = CIContext(options: nil)
+    private static func encodeAlbumBlur(_ img: UIImage) -> Data? {
+        let side = blurSide
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+        let square = renderer.image { _ in
+            let w = img.size.width, h = img.size.height
+            guard w > 0, h > 0 else { return }
+            let scale = max(side / w, side / h)
+            let dw = w * scale, dh = h * scale
+            img.draw(in: CGRect(x: (side - dw) / 2, y: (side - dh) / 2, width: dw, height: dh))
+        }
+        guard let cg = square.cgImage else { return nil }
+        guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
+        filter.setValue(CIImage(cgImage: cg), forKey: kCIInputImageKey)
+        filter.setValue(14.0, forKey: kCIInputRadiusKey)
+        guard let out = filter.outputImage else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        guard let blurred = blurContext.createCGImage(out, from: rect) else { return nil }
+        let w = Int(side), h = Int(side)
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.draw(blurred, in: rect)
+        var rgb565 = Data(); rgb565.reserveCapacity(w * h * 2)
+        for i in 0..<(w * h) {
+            let r = Int(rgba[i*4]) * 76 / 100          // 压暗 24%，保证前景白色文字可读
+            let g = Int(rgba[i*4+1]) * 76 / 100
+            let b = Int(rgba[i*4+2]) * 76 / 100
+            let v = UInt16(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3))
             rgb565.append(UInt8(v >> 8)); rgb565.append(UInt8(v & 0xFF))
         }
         return rgb565
