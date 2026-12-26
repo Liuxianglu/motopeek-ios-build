@@ -858,8 +858,8 @@ struct ContentView: View {
     // MARK: 胎压
     private func tpColor(_ bar: Double) -> Color {
         if bar <= 0 { return ContentView.sub }   // 0 = 未连接/无数据，用灰色不误报红
-        if bar < 2.0 { return AppTheme.red }
-        if bar < 2.2 { return .orange }
+        if bar <= ble.tpLowBar { return AppTheme.red }
+        if bar < ble.tpLowBar + 0.15 { return .orange }
         return AppTheme.accent
     }
     private func tpStateText(_ alarm: Int, bound: Bool) -> String {
@@ -905,7 +905,7 @@ struct ContentView: View {
                 }
                 HStack {
                     Text(temp > -90 ? "\(temp) °C" : "-- °C")
-                        .font(.footnote).foregroundColor(AppTheme.text)
+                        .font(.footnote).foregroundColor(temp > ble.tpHighTemp ? AppTheme.red : AppTheme.text)
                     Spacer()
                     Text(tpStateText(alarm, bound: !mac.isEmpty))
                         .font(.caption2)
@@ -1041,6 +1041,42 @@ struct ContentView: View {
                     }
                 }
                 Text("绑定后圆屏只认这两个 MAC 并固定前/后轮位，陌生广播一律忽略，杜绝误认邻车或手机。绑定写入圆屏，断电重启仍保留。")
+                    .font(.caption2).foregroundColor(ContentView.sub)
+            }
+
+            CardView {
+                Text("报警阈值").font(.headline).foregroundColor(AppTheme.text)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("低压报警").font(.footnote).foregroundColor(AppTheme.text)
+                        Text("压力低于此值立即报警").font(.caption2).foregroundColor(ContentView.sub)
+                    }
+                    Spacer()
+                    Stepper(value: $ble.tpLowBar, in: 1.00...3.00, step: 0.05) {
+                        Text(String(format: "%.2f bar", ble.tpLowBar))
+                            .font(.system(.footnote, design: .monospaced)).foregroundColor(AppTheme.accent)
+                    }
+                    .frame(width: 150)
+                    .onChange(of: ble.tpLowBar) { v in
+                        ble.tpSetLimits(lowBar: v, highTemp: ble.tpHighTemp)
+                    }
+                }
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("高温报警").font(.footnote).foregroundColor(AppTheme.text)
+                        Text("温度高于此值立即报警").font(.caption2).foregroundColor(ContentView.sub)
+                    }
+                    Spacer()
+                    Stepper(value: $ble.tpHighTemp, in: 40...100, step: 1) {
+                        Text("\(ble.tpHighTemp) °C")
+                            .font(.system(.footnote, design: .monospaced)).foregroundColor(.orange)
+                    }
+                    .frame(width: 150)
+                    .onChange(of: ble.tpHighTemp) { v in
+                        ble.tpSetLimits(lowBar: ble.tpLowBar, highTemp: v)
+                    }
+                }
+                Text("压力低于下限或温度高于上限时，圆屏自动跳到胎压页、红灯闪烁并蜂鸣报警；阈值写入圆屏，断电重启仍生效。")
                     .font(.caption2).foregroundColor(ContentView.sub)
             }
 

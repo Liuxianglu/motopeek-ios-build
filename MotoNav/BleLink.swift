@@ -66,6 +66,8 @@ final class BleLink: NSObject, ObservableObject {
     @Published var tpCands: [TpCandidate] = [] // 扫描窗口内扫到的候选传感器
     @Published var tpLastRefresh: Date? = nil   // 最近一次拿到固件数值的时刻
     @Published var tpRefreshing = false         // 已发 #TPG、等待固件回包
+    @Published var tpLowBar = 1.85              // 低压报警阈值（bar）
+    @Published var tpHighTemp = 70              // 高温报警阈值（°C）
     static let tpAutoRefreshInterval: TimeInterval = 300   // 每 5 分钟自动刷新一次
     struct TpCandidate: Identifiable {
         let id: String          // MAC
@@ -300,6 +302,14 @@ final class BleLink: NSObject, ObservableObject {
     var tpRefreshStale: Bool {
         guard let last = tpLastRefresh else { return true }
         return Date().timeIntervalSince(last) >= Self.tpAutoRefreshInterval
+    }
+
+    /// 设置报警阈值：压力低于 lowBar 或温度高于 highTemp 时圆屏报警并写 NVS
+    func tpSetLimits(lowBar: Double, highTemp: Int) {
+        let lo = max(1.00, min(3.00, lowBar))
+        let hi = max(40, min(100, highTemp))
+        tpLowBar = lo; tpHighTemp = hi
+        sendOnce("#TPL,\(Int(round(lo * 100))),\(hi)")
     }
 
     /// 点某个轮位开始扫描：slot 0=前轮 1=后轮。固件开 30 秒学习窗口，传感器通电后自动绑定该轮
@@ -741,7 +751,7 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
         // 胎压报警联动：圆屏确认危险后自动跳页并发 T,TPMS,ALERT，手机循环播报警音
         if s == "T,TPMS,ALERT" { Speech.shared.startTireAlarm(); return }
         if s == "T,TPMS,MUTE" || s == "T,TPMS,ALERT_OFF" { Speech.shared.stopTireAlarm(); return }
-        // 圆屏上报实时胎压：T,TPMS,D,前bar×100,前报警,后bar×100,后报警,前温,后温
+        // 圆屏上报实时胎压：T,TPMS,D,前bar×100,前报警,后bar×100,后报警,前温,后温,报警原因(bit0低压/bit1高温)
         if s.hasPrefix("T,TPMS,D,") {
             let p = s.split(separator: ",").map(String.init)
             if p.count >= 9 {
@@ -754,6 +764,15 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
             tpLastRefresh = Date()
             tpRefreshing = false
+            return
+        }
+        // 固件当前报警阈值：T,TPMS,LIM,低压bar×100,高温C
+        if s.hasPrefix("T,TPMS,LIM,") {
+            let p = s.split(separator: ",").map(String.init)
+            if p.count >= 4 {
+                if let lo = Int(p[2]) { tpLowBar = Double(lo) / 100.0 }
+                if let hi = Int(p[3]) { tpHighTemp = hi }
+            }
             return
         }
         // 已绑定 MAC：T,TPMS,MAC,前MAC|?,后MAC|?（? = 未绑定）
