@@ -52,6 +52,7 @@
 		A36EBAC953FBBE2653758C38 /* LyricsDisplaySync.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDA756375F325C135F891386 /* LyricsDisplaySync.swift */; };
 		A93FDE22658E0919705E45E0 /* Pods_MotoNav.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 549E1C7C5679592C50C0EDD3 /* Pods_MotoNav.framework */; };
 		ABBCC4AD2877914978EB58E7 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C3696F54839CD45813F948 /* Settings.swift */; };
+		E1A2B3C4F1A2000000000001 /* ScreenSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A2B3C4F1A2000000000002 /* ScreenSettings.swift */; };
 		AE251B726FE056E18C8D9EEB /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 897E512FD4DCDA4C4D4FBDB4 /* ContentView.swift */; };
 		B2101005A64EDC38F1C64324 /* Weather.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFA95E37764E4683EFF26E57 /* Weather.swift */; };
 		B88940BFDB14C57288B4528D /* Speech.swift in Sources */ = {isa = PBXBuildFile; fileRef = B06991A4E6681422A044C310 /* Speech.swift */; };
@@ -127,6 +128,7 @@
 		5D6EE3F5D91C4F03F5B44814 /* MotoNav-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "MotoNav-Bridging-Header.h"; sourceTree = "<group>"; };
 		6560E51B1DBC15500A124007 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		66C3696F54839CD45813F948 /* Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings.swift; sourceTree = "<group>"; };
+		E1A2B3C4F1A2000000000002 /* ScreenSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenSettings.swift; sourceTree = "<group>"; };
 		78E8A2064569BFBA9955CD8C /* Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Config.swift; sourceTree = "<group>"; };
 		7E30F4D8B800F5F593B76481 /* NaviBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NaviBridge.swift; sourceTree = "<group>"; };
 		81CC79C3CE39CD25B49AA08D /* LyricsTimeline.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LyricsTimeline.swift; sourceTree = "<group>"; };
@@ -257,6 +259,7 @@
 				8B19155EFFA88D054B70DF67 /* BleLink.swift */,
 				A40A9BADB71E11A51F582DB7 /* TextImage.swift */,
 				66C3696F54839CD45813F948 /* Settings.swift */,
+				E1A2B3C4F1A2000000000002 /* ScreenSettings.swift */,
 				B06991A4E6681422A044C310 /* Speech.swift */,
 				7E30F4D8B800F5F593B76481 /* NaviBridge.swift */,
 				FEA0D76EEBF01653D1E587E8 /* NaviSessionCallbacks.swift */,
@@ -488,6 +491,7 @@
 				1EE1C28B1ACDB2FAE5128B61 /* BleLink.swift in Sources */,
 				2E32750F8C17EB28CFB67AAC /* TextImage.swift in Sources */,
 				ABBCC4AD2877914978EB58E7 /* Settings.swift in Sources */,
+				E1A2B3C4F1A2000000000001 /* ScreenSettings.swift in Sources */,
 				B88940BFDB14C57288B4528D /* Speech.swift in Sources */,
 				5990C5F0E5EAB70145D9379E /* NaviBridge.swift in Sources */,
 				562A8BDFD5FE84EC55914B53 /* NaviSessionCallbacks.swift in Sources */,
