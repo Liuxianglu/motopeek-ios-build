@@ -905,7 +905,7 @@ struct ContentView: View {
                 }
                 // 数值下方：当前绑定的 MAC（未绑定时提示点卡片扫描）
                 Text(mac.isEmpty ? (scanning ? "扫描中…" : "点此扫描并绑定") : mac)
-                    .font(.caption2.monospaced())
+                    .font(.system(.caption2, design: .monospaced))
                     .foregroundColor(mac.isEmpty ? .orange : AppTheme.text)
                     .lineLimit(1).minimumScaleFactor(0.6)
             }
@@ -960,7 +960,7 @@ struct ContentView: View {
                             ForEach(ble.tpCands) { c in
                                 HStack(spacing: 8) {
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(c.id).font(.caption2.monospaced()).foregroundColor(AppTheme.text)
+                                        Text(c.id).font(.system(.caption2, design: .monospaced)).foregroundColor(AppTheme.text)
                                         Text(c.bar != nil
                                              ? "\(String(format: "%.2f", c.bar!)) bar · \(c.temp ?? -99)°C · \(c.rssi)dBm"
                                              : "未识别为胎压广播 · \(c.rssi)dBm")
@@ -982,7 +982,7 @@ struct ContentView: View {
                     Text("前轮 MAC").font(.footnote).foregroundColor(ContentView.sub)
                     Spacer()
                     Text(ble.tpMacFront.isEmpty ? "未绑定" : ble.tpMacFront)
-                        .font(.footnote.monospaced())
+                        .font(.system(.footnote, design: .monospaced))
                         .foregroundColor(ble.tpMacFront.isEmpty ? .orange : AppTheme.text)
                     if !ble.tpMacFront.isEmpty {
                         Button("解绑") { ble.tpUnbind(0) }
@@ -993,7 +993,7 @@ struct ContentView: View {
                     Text("后轮 MAC").font(.footnote).foregroundColor(ContentView.sub)
                     Spacer()
                     Text(ble.tpMacRear.isEmpty ? "未绑定" : ble.tpMacRear)
-                        .font(.footnote.monospaced())
+                        .font(.system(.footnote, design: .monospaced))
                         .foregroundColor(ble.tpMacRear.isEmpty ? .orange : AppTheme.text)
                     if !ble.tpMacRear.isEmpty {
                         Button("解绑") { ble.tpUnbind(1) }
@@ -1101,7 +1101,7 @@ struct ContentView: View {
 
     /// 开机动画选择弹窗
     private var bootPicker: some View {
-        NavigationStack {
+        NavigationView {
             List {
                 ForEach(Settings.bootBrands.indices, id: \.self) { i in
                     Button {
@@ -1121,7 +1121,7 @@ struct ContentView: View {
             .navigationTitle("开机动画")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { showBootPicker = false }
                 }
             }
