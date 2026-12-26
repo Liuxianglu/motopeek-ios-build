@@ -56,13 +56,8 @@ struct ContentView: View {
     @State private var showShareVerification=false
     @State private var showWaypointEditor=false
     @State private var cruiseNote = ""
-    // 胎压：未装传感器，默认未连接 / 数值 0 / 检测关闭，杜绝误报
-    @State private var tpFront = 0.0
-    @State private var tpRear = 0.0
-    @State private var tpFrontTemp = 0
-    @State private var tpRearTemp = 0
-    @State private var tpStatus = "等待胎压传感器（未安装）"
-    @State private var tpDetectEnabled = false
+    // 胎压：实时数值/MAC 由 BleLink 接收固件独立扫描上报；这里仅存 App 侧状态提示
+    @State private var tpStatus = "等待胎压传感器"
     @State private var addingVia = false               // 正在搜途经点
 
     static let bg=AppTheme.bg,card=AppTheme.card,stroke=AppTheme.stroke
@@ -859,6 +854,70 @@ struct ContentView: View {
         if bar < 2.2 { return .orange }
         return AppTheme.accent
     }
+    private func tpStateText(_ alarm: Int, bound: Bool) -> String {
+        if !bound { return "未绑定" }
+        switch alarm {
+        case 0: return "正常"
+        case 1: return "偏低"
+        case 2: return "危险"
+        default: return "等待传感器广播"
+        }
+    }
+
+    /// 单个轮位卡片：点一下开始扫描 → 传感器通电后自动绑定 → 数值下方显示已绑定 MAC
+    @ViewBuilder
+    private func tpWheelCard(_ slot: Int) -> some View {
+        let front = slot == 0
+        let bar = front ? ble.tpFront : ble.tpRear
+        let temp = front ? ble.tpFrontTemp : ble.tpRearTemp
+        let alarm = front ? ble.tpFrontAlarm : ble.tpRearAlarm
+        let mac = front ? ble.tpMacFront : ble.tpMacRear
+        let scanning = ble.tpScanSlot == slot
+        Button {
+            if scanning { ble.tpCancelScan() } else { ble.tpStartScan(slot) }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(front ? "前轮 FRONT" : "后轮 REAR")
+                        .font(.caption).foregroundColor(ContentView.sub)
+                    Spacer()
+                    if scanning {
+                        ProgressView().controlSize(.mini).tint(.orange)
+                    } else {
+                        Image(systemName: mac.isEmpty ? "antenna.radiowaves.left.and.right" : "checkmark.seal.fill")
+                            .font(.caption)
+                            .foregroundColor(mac.isEmpty ? .orange : AppTheme.accent)
+                    }
+                }
+                HStack(alignment: .lastTextBaseline, spacing: 4) {
+                    Text(String(format: "%.2f", bar))
+                        .font(.system(size: 40, weight: .bold, design: .rounded))
+                        .foregroundColor(tpColor(bar))
+                    Text("bar").font(.caption2).foregroundColor(ContentView.sub)
+                }
+                HStack {
+                    Text(temp > -90 ? "\(temp) °C" : "-- °C")
+                        .font(.footnote).foregroundColor(AppTheme.text)
+                    Spacer()
+                    Text(tpStateText(alarm, bound: !mac.isEmpty))
+                        .font(.caption2)
+                        .foregroundColor(mac.isEmpty ? .orange : (alarm == 2 ? AppTheme.red : ContentView.sub))
+                }
+                // 数值下方：当前绑定的 MAC（未绑定时提示点卡片扫描）
+                Text(mac.isEmpty ? (scanning ? "扫描中…" : "点此扫描并绑定") : mac)
+                    .font(.caption2.monospaced())
+                    .foregroundColor(mac.isEmpty ? .orange : AppTheme.text)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 18).fill(ContentView.card))
+            .overlay(RoundedRectangle(cornerRadius: 18)
+                .stroke(scanning ? Color.orange : ContentView.stroke, lineWidth: scanning ? 2 : 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(!ble.isReady)
+    }
 
     private var tpmsTabContent: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -866,81 +925,110 @@ struct ContentView: View {
                 Text("胎压")
                     .font(.system(size: 28, weight: .heavy, design: .rounded))
                     .foregroundColor(AppTheme.text)
-                Text("实时显示圆屏胎压数据（只读）").font(.caption).foregroundColor(ContentView.sub)
+                Text("点前轮或后轮开始扫描 → 传感器通电装到位 → 自动绑定并显示 MAC")
+                    .font(.caption).foregroundColor(ContentView.sub)
             }.padding(.top, 8)
 
-            // 前后轮数值展示（只读，来自圆屏推送）
             HStack(spacing: 12) {
+                tpWheelCard(0)
+                tpWheelCard(1)
+            }
+
+            // 扫描状态条：扫描中显示倒计时；结束显示结果提示
+            if ble.tpScanState != 0 || !ble.tpScanNote.isEmpty {
                 CardView {
-                    VStack(spacing: 6) {
-                        Text("前轮 FRONT").font(.caption).foregroundColor(ContentView.sub)
-                        Text(String(format: "%.2f", tpFront))
-                            .font(.system(size: 40, weight: .bold, design: .rounded))
-                            .foregroundColor(tpColor(tpFront))
-                        Text("bar").font(.caption2).foregroundColor(ContentView.sub)
-                        Text(tpFrontTemp > 0 ? "\(tpFrontTemp) °C" : "-- °C").font(.footnote).foregroundColor(AppTheme.text)
+                    HStack(spacing: 8) {
+                        if ble.tpScanState == 1 {
+                            ProgressView().controlSize(.small).tint(.orange)
+                        } else {
+                            Image(systemName: ble.tpScanState == 2 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundColor(ble.tpScanState == 2 ? AppTheme.accent : .orange)
+                        }
+                        Text(ble.tpScanState == 1 ? "\(ble.tpScanNote)（剩余 \(ble.tpScanRemain)s）" : ble.tpScanNote)
+                            .font(.footnote).foregroundColor(AppTheme.text)
+                        Spacer()
+                        if ble.tpScanState == 1 {
+                            Button("取消") { ble.tpCancelScan() }
+                                .font(.footnote).buttonStyle(.bordered).tint(.orange)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
-                }
-                CardView {
-                    VStack(spacing: 6) {
-                        Text("后轮 REAR").font(.caption).foregroundColor(ContentView.sub)
-                        Text(String(format: "%.2f", tpRear))
-                            .font(.system(size: 40, weight: .bold, design: .rounded))
-                            .foregroundColor(tpColor(tpRear))
-                        Text("bar").font(.caption2).foregroundColor(ContentView.sub)
-                        Text(tpRearTemp > 0 ? "\(tpRearTemp) °C" : "-- °C").font(.footnote).foregroundColor(AppTheme.text)
+                    // 扫描窗口里扫到的候选（自动识别失败时可手动选一个绑定）
+                    if !ble.tpCands.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("扫到的设备（自动绑定失败时可手动选）")
+                                .font(.caption2).foregroundColor(ContentView.sub)
+                            ForEach(ble.tpCands) { c in
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(c.id).font(.caption2.monospaced()).foregroundColor(AppTheme.text)
+                                        Text(c.bar != nil
+                                             ? "\(String(format: "%.2f", c.bar!)) bar · \(c.temp ?? -99)°C · \(c.rssi)dBm"
+                                             : "未识别为胎压广播 · \(c.rssi)dBm")
+                                            .font(.caption2).foregroundColor(c.bar != nil ? AppTheme.accent : ContentView.sub)
+                                    }
+                                    Spacer()
+                                    Button("绑定") { ble.tpBindManual(c.slot, mac: c.id) }
+                                        .font(.caption2).buttonStyle(.borderedProminent).tint(AppTheme.accent)
+                                }
+                            }
+                        }.padding(.top, 4)
                     }
-                    .frame(maxWidth: .infinity)
                 }
             }
 
             CardView {
-                Text("连接状态").font(.headline).foregroundColor(AppTheme.text)
+                Text("绑定管理").font(.headline).foregroundColor(AppTheme.text)
                 HStack {
-                    Label(tpStatus,
-                          systemImage: ble.isReady ? "checkmark.circle.fill" : "circle.dashed")
+                    Text("前轮 MAC").font(.footnote).foregroundColor(ContentView.sub)
                     Spacer()
-                    Text(ble.isReady ? "已连接" : "未连接")
-                        .foregroundColor(ble.isReady ? AppTheme.accent : AppTheme.red)
+                    Text(ble.tpMacFront.isEmpty ? "未绑定" : ble.tpMacFront)
+                        .font(.footnote.monospaced())
+                        .foregroundColor(ble.tpMacFront.isEmpty ? .orange : AppTheme.text)
+                    if !ble.tpMacFront.isEmpty {
+                        Button("解绑") { ble.tpUnbind(0) }
+                            .font(.caption2).buttonStyle(.bordered).tint(.orange)
+                    }
+                }
+                HStack {
+                    Text("后轮 MAC").font(.footnote).foregroundColor(ContentView.sub)
+                    Spacer()
+                    Text(ble.tpMacRear.isEmpty ? "未绑定" : ble.tpMacRear)
+                        .font(.footnote.monospaced())
+                        .foregroundColor(ble.tpMacRear.isEmpty ? .orange : AppTheme.text)
+                    if !ble.tpMacRear.isEmpty {
+                        Button("解绑") { ble.tpUnbind(1) }
+                            .font(.caption2).buttonStyle(.bordered).tint(.orange)
+                    }
+                }
+                Text("绑定后圆屏只认这两个 MAC 并固定前/后轮位，陌生广播一律忽略，杜绝误认邻车或手机。绑定写入圆屏，断电重启仍保留。")
+                    .font(.caption2).foregroundColor(ContentView.sub)
+            }
+
+            CardView {
+                Text("连接与测试").font(.headline).foregroundColor(AppTheme.text)
+                HStack {
+                    Label(tpStatus, systemImage: ble.isReady ? "checkmark.circle.fill" : "circle.dashed")
+                    Spacer()
+                    Text(ble.isReady ? "App 已连接" : "圆屏独立运行中")
+                        .foregroundColor(ble.isReady ? AppTheme.accent : AppTheme.text)
                 }
                 .font(.footnote).foregroundColor(ContentView.sub)
-                Text("未安装传感器时保持检测关闭；恢复监听后显示未连接、胎压 0。")
-                    .font(.caption2).foregroundColor(ContentView.sub)
-            }
-
-            CardView {
-                Text("传感器设置").font(.headline).foregroundColor(AppTheme.text)
-                Toggle("启用胎压检测", isOn: $tpDetectEnabled)
-                    .font(.footnote)
-                    .onChange(of: tpDetectEnabled) { on in
-                        ble.send(on ? "#TPE,1" : "#TPE,0")
-                        if !on { Speech.shared.stopTireAlarm() }
-                    }
-                Text("默认关闭，未装传感器时防止误报；装好传感器后再打开。")
+                Text("不连 App 时圆屏也会自己扫描、显示已绑定传感器的胎压并蜂鸣报警。")
                     .font(.caption2).foregroundColor(ContentView.sub)
                 Button("模拟胎压报警（测试）") {
-                    ble.send("#TPA")             // 绕过检测开关，测试跳页/闪烁/报警音
-                    tpFront = 1.55; tpRear = 2.35
-                    tpFrontTemp = 25; tpRearTemp = 26
+                    ble.send("#TPA")             // 绕过检测开关，测试跳页/闪烁/板载蜂鸣
                     Speech.shared.startTireAlarm()
                     tpStatus = "模拟报警测试中"
                 }
                 .buttonStyle(.bordered).tint(AppTheme.red)
                 .disabled(!ble.isReady)
-                Button("恢复正常（监听待命，暂不监听）") {
+                Button("恢复正常（清除数值与报警）") {
                     Speech.shared.stopTireAlarm()
-                    ble.send("#TPR")     // 固件复位到未连接 / 胎压 0 的监听待命态
-                    tpDetectEnabled = false
-                    ble.send("#TPE,0")   // 先不实际监听，保持检测关闭
-                    tpFront = 0; tpRear = 0
-                    tpFrontTemp = 0; tpRearTemp = 0
-                    tpStatus = "等待胎压传感器（未安装）"
+                    ble.send("#TPR")
+                    tpStatus = "等待胎压传感器"
                 }
                 .buttonStyle(.bordered)
                 .disabled(!ble.isReady)
-                Text("恢复正常 = 回到监听传感器初始状态：未连接、胎压 0；先不实际监听。")
-                    .font(.caption2).foregroundColor(ContentView.sub)
             }
         }
     }
