@@ -58,10 +58,18 @@ struct ContentView: View {
     @State private var cruiseNote = ""
     // 胎压：实时数值/MAC 由 BleLink 接收固件独立扫描上报；这里仅存 App 侧状态提示
     @State private var tpStatus = "等待胎压传感器"
+    @State private var tpTimer: Timer?                 // 胎压页可见期间的 5 分钟自动刷新定时器
     @State private var addingVia = false               // 正在搜途经点
 
     static let bg=AppTheme.bg,card=AppTheme.card,stroke=AppTheme.stroke
     static let pink=AppTheme.accent,cyan=AppTheme.accent,sub=AppTheme.sub
+    /// 胎压「上次刷新」时间格式：HH:mm:ss
+    static let tpTimeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     var body:some View {
         GeometryReader { geo in
@@ -929,6 +937,38 @@ struct ContentView: View {
                     .font(.caption).foregroundColor(ContentView.sub)
             }.padding(.top, 8)
 
+            // 刷新条：显示上次刷新时间 + 手动刷新按钮（每 5 分钟也会自动刷一次）
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ble.tpLastRefresh.map { "上次刷新 " + ContentView.tpTimeFmt.string(from: $0) } ?? "尚未刷新")
+                        .font(.footnote).foregroundColor(AppTheme.text)
+                    Text("每 5 分钟自动刷新一次")
+                        .font(.caption2).foregroundColor(ContentView.sub)
+                }
+                Spacer()
+                Button {
+                    ble.tpRefresh()
+                } label: {
+                    HStack(spacing: 6) {
+                        if ble.tpRefreshing {
+                            ProgressView().controlSize(.mini).tint(.white)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        Text(ble.tpRefreshing ? "刷新中" : "刷新")
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(AppTheme.accent))
+                }
+                .buttonStyle(.plain)
+                .disabled(!ble.isReady || ble.tpRefreshing)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 14).fill(ContentView.card))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(ContentView.stroke, lineWidth: 1))
+
             HStack(spacing: 12) {
                 tpWheelCard(0)
                 tpWheelCard(1)
@@ -1031,6 +1071,15 @@ struct ContentView: View {
                 .disabled(!ble.isReady)
             }
         }
+        // 进入胎压页：数据超过 5 分钟就立刻拉一次；页面可见期间每 5 分钟自动刷新
+        .onAppear {
+            if ble.tpRefreshStale { ble.tpRefresh() }
+            tpTimer?.invalidate()
+            tpTimer = Timer.scheduledTimer(withTimeInterval: BleLink.tpAutoRefreshInterval, repeats: true) { _ in
+                BleLink.shared.tpRefresh()
+            }
+        }
+        .onDisappear { tpTimer?.invalidate(); tpTimer = nil }
     }
 
     private func saveMediaServerSettings() {

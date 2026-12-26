@@ -64,6 +64,9 @@ final class BleLink: NSObject, ObservableObject {
     @Published var tpScanRemain = 0            // 学习窗口剩余秒数
     @Published var tpScanNote = ""             // 最近一次扫描结果提示
     @Published var tpCands: [TpCandidate] = [] // 扫描窗口内扫到的候选传感器
+    @Published var tpLastRefresh: Date? = nil   // 最近一次拿到固件数值的时刻
+    @Published var tpRefreshing = false         // 已发 #TPG、等待固件回包
+    static let tpAutoRefreshInterval: TimeInterval = 300   // 每 5 分钟自动刷新一次
     struct TpCandidate: Identifiable {
         let id: String          // MAC
         let slot: Int
@@ -282,6 +285,22 @@ final class BleLink: NSObject, ObservableObject {
     }
 
     // MARK: - 胎压扫描/绑定（都是一次性动作指令，不能进重连补发队列）
+
+    /// 立即刷新一次实时胎压：固件立刻回 T,TPMS,D。5 分钟自动刷新和手动按钮都走这里
+    func tpRefresh() {
+        guard isReady else { return }
+        tpRefreshing = true
+        sendOnce("#TPG")
+        // 兜底：2 秒没回包就结束转圈，避免按钮一直转
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.tpRefreshing = false
+        }
+    }
+    /// 距上次刷新是否已超过自动刷新间隔（进入页面时用：过期就先拉一次）
+    var tpRefreshStale: Bool {
+        guard let last = tpLastRefresh else { return true }
+        return Date().timeIntervalSince(last) >= Self.tpAutoRefreshInterval
+    }
 
     /// 点某个轮位开始扫描：slot 0=前轮 1=后轮。固件开 30 秒学习窗口，传感器通电后自动绑定该轮
     func tpStartScan(_ slot: Int) {
@@ -636,6 +655,7 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
         screenBattery=nil;screenCharging=false
         MapPipelineTrace.event("link-disconnected",["ready":false])
         isReady = false
+        tpRefreshing = false
         bulkQ.reset(); bulkBarrier.reset(); bulkWriteSerial += 1
         mapReceipt.reset();mapMeter.reset();lastWasCommand=false
         buildingsSupported = false
@@ -732,6 +752,8 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
                 tpFrontTemp = Int(p[7]) ?? -99
                 tpRearTemp = Int(p[8]) ?? -99
             }
+            tpLastRefresh = Date()
+            tpRefreshing = false
             return
         }
         // 已绑定 MAC：T,TPMS,MAC,前MAC|?,后MAC|?（? = 未绑定）
