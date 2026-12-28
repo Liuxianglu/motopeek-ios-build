@@ -50,7 +50,7 @@ final class BleLink: NSObject, ObservableObject {
     @Published var screenFast = -1
     @Published var statAt = Date.distantPast
 
-    // 胎压：圆屏独立扫描 BLE 广播传感器；App 点某个轮位发起扫描 → 固件学习窗口内自动绑定该轮 MAC
+    // 胎压：圆屏独立扫描 BLE 广播传感器；App 发起扫描 → 固件上报候选 → 用户手动指定轮位绑定
     @Published var tpFront = 0.0
     @Published var tpRear = 0.0
     @Published var tpFrontTemp = -99
@@ -59,9 +59,9 @@ final class BleLink: NSObject, ObservableObject {
     @Published var tpRearAlarm = 3
     @Published var tpMacFront = ""             // 已绑定 MAC（空 = 未绑定）
     @Published var tpMacRear = ""
-    @Published var tpScanSlot = -1             // 正在扫描的轮位：-1 无 / 0 前轮 / 1 后轮
-    @Published var tpScanState = 0             // 0 空闲 1 扫描中 2 已绑定 3 超时未找到
-    @Published var tpScanRemain = 0            // 学习窗口剩余秒数
+    @Published var tpScanning = false          // 扫描窗口是否进行中（不再区分轮位，绑定由用户手动指定）
+    @Published var tpScanState = 0             // 0 空闲 1 扫描中 2 刚完成一次绑定 3 窗口结束
+    @Published var tpScanRemain = 0            // 扫描窗口剩余秒数
     @Published var tpScanNote = ""             // 最近一次扫描结果提示
     @Published var tpCands: [TpCandidate] = [] // 扫描窗口内扫到的候选传感器
     @Published var tpLastRefresh: Date? = nil   // 最近一次拿到固件数值的时刻
@@ -71,10 +71,10 @@ final class BleLink: NSObject, ObservableObject {
     static let tpAutoRefreshInterval: TimeInterval = 300   // 每 5 分钟自动刷新一次
     struct TpCandidate: Identifiable {
         let id: String          // MAC
-        let slot: Int
         let rssi: Int
         let bar: Double?        // 能解析出胎压才有值
         let temp: Int?
+        let boundSlot: Int      // 固件告知的已绑轮位：-1 未绑 / 0 前轮 / 1 后轮
         let name: String
     }
 
@@ -312,20 +312,23 @@ final class BleLink: NSObject, ObservableObject {
         sendOnce("#TPL,\(Int(round(lo * 100))),\(hi)")
     }
 
-    /// 点某个轮位开始扫描：slot 0=前轮 1=后轮。固件开 30 秒学习窗口，传感器通电后自动绑定该轮
-    func tpStartScan(_ slot: Int) {
-        sendOnce("#TPS,\(slot)")
-        tpScanSlot = slot; tpScanState = 1; tpScanRemain = 30; tpCands = []
-        tpScanNote = slot == 0 ? "前轮扫描中…请给传感器通电并装到位" : "后轮扫描中…请给传感器通电并装到位"
+    /// 开始扫描：固件开 60 秒扫描窗口，把扫到的胎压广播逐个上报成候选。
+    /// 固件不会自动绑定，用户在候选列表里手动点「设为前轮 / 设为后轮」。
+    func tpStartScan() {
+        guard isReady else { return }
+        sendOnce("#TPS")
+        tpScanning = true; tpScanState = 1; tpScanRemain = 60; tpCands = []
+        tpScanNote = "扫描中…给传感器通电，然后在下方列表里手动指定它装在哪个轮"
     }
     /// 取消当前扫描
     func tpCancelScan() {
         sendOnce("#TPC")
-        tpScanSlot = -1; tpScanState = 0; tpCands = []
-        tpScanNote = "已取消扫描"
+        tpScanning = false; tpScanState = 0
+        tpScanNote = "已停止扫描"
     }
-    /// 从候选列表里手动绑定（自动识别失败时的兜底）
+    /// 手动绑定：用户显式指定某个 MAC 装在哪个轮位（0 前轮 / 1 后轮）
     func tpBindManual(_ slot: Int, mac: String) {
+        guard isReady else { return }
         sendOnce("#TPB,\(slot),\(mac)")
     }
     /// 解绑：slot 0=前轮 1=后轮，nil=两个都解
@@ -767,57 +770,61 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             return
         }
         // 固件当前报警阈值：T,TPMS,LIM,低压bar×100,高温C
+        // 字段下标：0=T 1=TPMS 2=LIM 3=低压 4=高温
         if s.hasPrefix("T,TPMS,LIM,") {
             let p = s.split(separator: ",").map(String.init)
-            if p.count >= 4 {
-                if let lo = Int(p[2]) { tpLowBar = Double(lo) / 100.0 }
-                if let hi = Int(p[3]) { tpHighTemp = hi }
-            }
+            guard p.count >= 5 else { return }
+            if let lo = Int(p[3]) { tpLowBar = Double(lo) / 100.0 }
+            if let hi = Int(p[4]) { tpHighTemp = hi }
             return
         }
         // 已绑定 MAC：T,TPMS,MAC,前MAC|?,后MAC|?（? = 未绑定）
+        // 字段下标：0=T 1=TPMS 2=MAC 3=前轮 4=后轮
         if s.hasPrefix("T,TPMS,MAC,") {
             let p = s.split(separator: ",").map(String.init)
-            if p.count >= 4 {
-                tpMacFront = p[2] == "?" ? "" : p[2]
-                tpMacRear = p[3] == "?" ? "" : p[3]
-            }
+            guard p.count >= 5 else { return }
+            tpMacFront = p[3] == "?" ? "" : p[3]
+            tpMacRear = p[4] == "?" ? "" : p[4]
             return
         }
-        // 扫描进度：T,TPMS,SCAN,轮位,状态(0取消/1扫描中/2已绑定/3超时),剩余秒,候选数
+        // 扫描进度：T,TPMS,SCAN,轮位(恒-1),状态(0已停止/1扫描中/2刚绑定/3窗口结束),剩余秒,候选数
         if s.hasPrefix("T,TPMS,SCAN,") {
             let p = s.split(separator: ",").map(String.init)
             guard p.count >= 5 else { return }
-            let slot = Int(p[3]) ?? 0
             let state = Int(p[4]) ?? 0
             tpScanRemain = p.count >= 6 ? (Int(p[5]) ?? 0) : 0
+            tpScanning = (state == 1)
+            tpScanState = state
             if state == 1 {
-                tpScanSlot = slot; tpScanState = 1
-                tpScanNote = slot == 0 ? "前轮扫描中…请给传感器通电并装到位" : "后轮扫描中…请给传感器通电并装到位"
+                tpScanNote = "扫描中…给传感器通电，然后在下方列表里手动指定它装在哪个轮"
+            } else if state == 2 {
+                tpScanNote = "绑定已生效，可继续为另一个轮位挑选传感器"
+            } else if state == 3 {
+                tpScanNote = tpCands.isEmpty
+                    ? "扫描结束，没有识别到胎压传感器"
+                    : "扫描结束，请在列表里为传感器指定轮位"
             } else {
-                tpScanSlot = -1; tpScanState = state
-                let name = slot == 0 ? "前轮" : "后轮"
-                if state == 2 { tpScanNote = "\(name)传感器已自动绑定" }
-                else if state == 3 { tpScanNote = "\(name)扫描超时，未识别到胎压传感器；可从下方候选里手动选一个" }
-                else { tpScanNote = "\(name)扫描已取消" }
-                if state != 1 { tpCands = [] }
+                tpScanNote = "已停止扫描"
             }
             return
         }
-        // 扫描候选：T,TPMS,CAND,轮位,MAC,RSSI,bar×100(-1=未识别),温度,名称
+        // 扫描候选：T,TPMS,CAND,轮位(恒-1),MAC,RSSI,bar×100(-1=未识别),温度,已绑轮位(-1/0/1),名称
         // 名称可能为空，必须保留空字段，否则下标会错位
         if s.hasPrefix("T,TPMS,CAND,") {
             let p = s.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
-            guard p.count >= 8 else { return }
+            guard p.count >= 9 else { return }
             let mac = p[4]
-            if mac.isEmpty || tpCands.contains(where: { $0.id == mac }) { return }
+            if mac.isEmpty { return }
             let bar100 = Int(p[6]) ?? -1
-            tpCands.append(TpCandidate(id: mac,
-                                       slot: Int(p[3]) ?? 0,
-                                       rssi: Int(p[5]) ?? 0,
-                                       bar: bar100 >= 0 ? Double(bar100) / 100.0 : nil,
-                                       temp: bar100 >= 0 ? Int(p[7]) : nil,
-                                       name: p.count >= 9 ? p[8...].joined(separator: ",") : ""))
+            let c = TpCandidate(id: mac,
+                                rssi: Int(p[5]) ?? 0,
+                                bar: bar100 >= 0 ? Double(bar100) / 100.0 : nil,
+                                temp: bar100 >= 0 ? Int(p[7]) : nil,
+                                boundSlot: Int(p[8]) ?? -1,
+                                name: p.count >= 10 ? p[9...].joined(separator: ",") : "")
+            // 同 MAC 原地更新（固件会在数值变化时重报），保持列表实时
+            if let i = tpCands.firstIndex(where: { $0.id == mac }) { tpCands[i] = c }
+            else { tpCands.append(c) }
             return
         }
         let parts = s.split(separator: ",").map(String.init)
