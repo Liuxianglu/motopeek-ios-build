@@ -46,6 +46,11 @@ import Foundation
 //   iOS v0.7.1 Bundle ID 改成 com.example.motopeek（分享扩展 com.example.motopeek.share），和原 MotoNav 并存。
 //             高德 key 要绑新 Bundle ID；设置、Key、最近去过都是独立的一份
 //   iOS v0.7.2 搜索失败时把高德的错误代码翻译成大白话：key 和 Bundle ID 对不上（1008/1009）、key 无效、次数用完、没权限
-let APP_VERSION = "iOS v1.0.50"
+//   iOS v1.0.51 胎压改为「厂商编号」绑定 + 手机接收转发：
+//             固件在扫描窗口里学习广播中从不变化的字节作为厂商编号，绑定固化稳定字节掩码，
+//             传感器换电池/重启后 BLE 地址变了也不会掉线（MAC 只做兜底）；
+//             新增手机接收并转发：手机自己扫传感器、按编号绑定前/后轮、每 2 秒转发给圆屏，
+//             圆屏蓝牙承载有限，手机连着时不再常开扫描；候选列表显示编号与原始广播，绑定失败有原因提示。
+let APP_VERSION = "iOS v1.0.51"
 
 // 高德 key 不再写在代码里（iOS v0.7 起）：用户在 App 的「Key 设置」里填，存在手机上，见 Settings.swift

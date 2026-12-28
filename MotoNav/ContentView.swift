@@ -9,6 +9,7 @@ import UIKit
 /// 0.16.0 UI alignment: four tabs, semantic colours, device card and grouped settings.
 struct ContentView: View {
     @ObservedObject var ble = BleLink.shared
+    @ObservedObject var tpScanner = TpSensorScanner.shared   // 手机端传感器扫描（转发给圆屏）
     @ObservedObject var navi = NaviBridge.shared
     @ObservedObject var independent = WebMotorSession.shared
     @ObservedObject var search = SearchService.shared
@@ -880,14 +881,19 @@ struct ContentView: View {
         let temp = front ? ble.tpFrontTemp : ble.tpRearTemp
         let alarm = front ? ble.tpFrontAlarm : ble.tpRearAlarm
         let mac = front ? ble.tpMacFront : ble.tpMacRear
+        let vid = front ? ble.tpVidFront : ble.tpVidRear
+        let phoneVid = front ? ble.tpPhoneVidFront : ble.tpPhoneVidRear
+        let bound = !mac.isEmpty || !vid.isEmpty || !phoneVid.isEmpty
+        let idText = !phoneVid.isEmpty ? "手机编号 " + phoneVid
+            : (!vid.isEmpty ? "编号 " + vid : (mac.isEmpty ? "未绑定" : mac))
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(front ? "前轮 FRONT" : "后轮 REAR")
                     .font(.caption).foregroundColor(ContentView.sub)
                 Spacer()
-                Image(systemName: mac.isEmpty ? "questionmark.circle" : "checkmark.seal.fill")
+                Image(systemName: bound ? "checkmark.seal.fill" : "questionmark.circle")
                     .font(.caption)
-                    .foregroundColor(mac.isEmpty ? .orange : AppTheme.accent)
+                    .foregroundColor(bound ? AppTheme.accent : .orange)
             }
             HStack(alignment: .lastTextBaseline, spacing: 4) {
                 Text(String(format: "%.2f", bar))
@@ -899,14 +905,14 @@ struct ContentView: View {
                 Text(temp > -90 ? "\(temp) °C" : "-- °C")
                     .font(.footnote).foregroundColor(temp > ble.tpHighTemp ? AppTheme.red : AppTheme.text)
                 Spacer()
-                Text(tpStateText(alarm, bound: !mac.isEmpty))
+                Text(tpStateText(alarm, bound: bound))
                     .font(.caption2)
-                    .foregroundColor(mac.isEmpty ? .orange : (alarm == 2 ? AppTheme.red : ContentView.sub))
+                    .foregroundColor(!bound ? .orange : (alarm == 2 ? AppTheme.red : ContentView.sub))
             }
-            // 数值下方：当前绑定的 MAC（未绑定时提示去下方扫描）
-            Text(mac.isEmpty ? "未绑定" : mac)
+            // 数值下方：当前绑定的传感器（未绑定时提示去下方扫描）
+            Text(idText)
                 .font(.system(.caption2, design: .monospaced))
-                .foregroundColor(mac.isEmpty ? .orange : AppTheme.text)
+                .foregroundColor(bound ? AppTheme.text : .orange)
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -915,13 +921,143 @@ struct ContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(ContentView.stroke, lineWidth: 1))
     }
 
-    /// 扫描传感器卡片：开始/停止扫描 + 候选列表，每行手动指定「设为前轮 / 设为后轮」
+    /// 手机转发卡片（推荐）：手机自己扫传感器，按厂商编号绑定轮位，每 2 秒转发给圆屏
+    @ViewBuilder
+    private func tpRelayCard() -> some View {
+        let sc = tpScanner
+        CardView {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("手机接收并转发（推荐）").font(.headline).foregroundColor(AppTheme.text)
+                    Text(ble.tpRelayOn
+                         ? "手机在扫传感器，每 2 秒转发给圆屏"
+                         : "圆屏蓝牙承载有限，建议用手机接收传感器再转发")
+                        .font(.caption2).foregroundColor(ble.tpRelayOn ? .orange : ContentView.sub)
+                }
+                Spacer()
+                Button {
+                    ble.tpRelaySet(!ble.tpRelayOn)
+                } label: {
+                    HStack(spacing: 6) {
+                        if ble.tpRelayOn { ProgressView().controlSize(.mini).tint(.white) }
+                        Text(ble.tpRelayOn ? "停止" : "开始")
+                    }
+                    .font(.footnote.weight(.semibold)).foregroundColor(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(ble.tpRelayOn ? Color.orange : AppTheme.accent))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !ble.tpRelayNote.isEmpty {
+                Text(ble.tpRelayNote)
+                    .font(.caption2).foregroundColor(ContentView.sub)
+                    .padding(.top, 2)
+            }
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("前轮编号").font(.caption2).foregroundColor(ContentView.sub)
+                    Text(ble.tpPhoneVidFront.isEmpty ? "未绑定" : ble.tpPhoneVidFront)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(ble.tpPhoneVidFront.isEmpty ? .orange : AppTheme.text)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                }
+                Spacer()
+                if !ble.tpPhoneVidFront.isEmpty {
+                    Button("解绑") { ble.tpRelayUnbind(0) }
+                        .font(.caption2).buttonStyle(.bordered).tint(.orange)
+                }
+            }
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("后轮编号").font(.caption2).foregroundColor(ContentView.sub)
+                    Text(ble.tpPhoneVidRear.isEmpty ? "未绑定" : ble.tpPhoneVidRear)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(ble.tpPhoneVidRear.isEmpty ? .orange : AppTheme.text)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                }
+                Spacer()
+                if !ble.tpPhoneVidRear.isEmpty {
+                    Button("解绑") { ble.tpRelayUnbind(1) }
+                        .font(.caption2).buttonStyle(.bordered).tint(.orange)
+                }
+            }
+
+            if ble.tpRelayOn {
+                if sc.sensors.isEmpty {
+                    Text("还没扫到传感器，给传感器通电后稍等几秒")
+                        .font(.caption2).foregroundColor(ContentView.sub)
+                        .padding(.top, 4)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("手机扫到的设备（\(sc.sensors.count) 个）")
+                            .font(.caption).foregroundColor(ContentView.sub)
+                        ForEach(sc.sensors) { s in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text(s.vid.isEmpty ? "编号学习中…" : "编号 " + s.vid)
+                                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                        .foregroundColor(s.vid.isEmpty ? .orange : AppTheme.text)
+                                    Spacer()
+                                    if s.vid == ble.tpPhoneVidFront {
+                                        Text("已绑前轮").font(.caption2).foregroundColor(AppTheme.accent)
+                                    } else if s.vid == ble.tpPhoneVidRear {
+                                        Text("已绑后轮").font(.caption2).foregroundColor(AppTheme.accent)
+                                    }
+                                }
+                                Text(s.bar != nil
+                                     ? "\(String(format: "%.2f", s.bar!)) bar · \(s.temp ?? -99) °C · \(s.rssi) dBm"
+                                     : "未识别为胎压广播 · \(s.rssi) dBm")
+                                    .font(.caption2)
+                                    .foregroundColor(s.bar != nil ? AppTheme.accent : ContentView.sub)
+                                if !s.raw.isEmpty {
+                                    Text("广播 \(s.raw)")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundColor(ContentView.sub)
+                                        .lineLimit(1).minimumScaleFactor(0.6)
+                                }
+                                HStack(spacing: 8) {
+                                    Button {
+                                        ble.tpRelayBind(0, vid: s.vid)
+                                    } label: {
+                                        Text("设为前轮")
+                                            .font(.caption2.weight(.semibold))
+                                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(s.vid == ble.tpPhoneVidFront ? AppTheme.accent : Color.gray)
+                                    .disabled(s.vid.isEmpty || s.vid == ble.tpPhoneVidFront)
+
+                                    Button {
+                                        ble.tpRelayBind(1, vid: s.vid)
+                                    } label: {
+                                        Text("设为后轮")
+                                            .font(.caption2.weight(.semibold))
+                                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(s.vid == ble.tpPhoneVidRear ? AppTheme.accent : Color.gray)
+                                    .disabled(s.vid.isEmpty || s.vid == ble.tpPhoneVidRear)
+                                }
+                            }
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(ContentView.card.opacity(0.6)))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(ContentView.stroke, lineWidth: 1))
+                        }
+                    }.padding(.top, 4)
+                }
+            }
+        }
+    }
+
+    /// 圆屏自己扫描卡片：开始/停止扫描 + 候选列表，每行手动指定「设为前轮 / 设为后轮」
     @ViewBuilder
     private func tpScanCard() -> some View {
         CardView {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("扫描传感器").font(.headline).foregroundColor(AppTheme.text)
+                    Text("圆屏自己扫描（无手机时用）").font(.headline).foregroundColor(AppTheme.text)
                     Text(ble.tpScanning
                          ? "扫描中，剩余 \(ble.tpScanRemain)s"
                          : "扫到后手动指定轮位，不会自动绑定")
@@ -971,9 +1107,9 @@ struct ContentView: View {
                     ForEach(ble.tpCands) { c in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
-                                Text(c.id)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundColor(AppTheme.text)
+                                Text(c.vid.isEmpty ? "编号学习中…" : "编号 " + c.vid)
+                                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                    .foregroundColor(c.vid.isEmpty ? .orange : AppTheme.text)
                                 Spacer()
                                 if c.boundSlot == 0 {
                                     Text("已绑前轮").font(.caption2).foregroundColor(AppTheme.accent)
@@ -986,10 +1122,20 @@ struct ContentView: View {
                                  : "未识别为胎压广播 · \(c.rssi) dBm")
                                 .font(.caption2)
                                 .foregroundColor(c.bar != nil ? AppTheme.accent : ContentView.sub)
+                            Text("本次地址 \(c.id) · 已收 \(c.frames) 帧")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(ContentView.sub)
+                                .lineLimit(1).minimumScaleFactor(0.6)
+                            if !c.raw.isEmpty {
+                                Text("广播 \(c.raw)")
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundColor(ContentView.sub)
+                                    .lineLimit(1).minimumScaleFactor(0.6)
+                            }
                             // 手动指定轮位：固件只按这里点的按钮绑定，杜绝自动绑错
                             HStack(spacing: 8) {
                                 Button {
-                                    ble.tpBindManual(0, mac: c.id)
+                                    ble.tpBindManual(0, vid: c.vid, mac: c.id)
                                 } label: {
                                     Text("设为前轮")
                                         .font(.caption2.weight(.semibold))
@@ -1000,7 +1146,7 @@ struct ContentView: View {
                                 .disabled(!ble.isReady || c.boundSlot == 0)
 
                                 Button {
-                                    ble.tpBindManual(1, mac: c.id)
+                                    ble.tpBindManual(1, vid: c.vid, mac: c.id)
                                 } label: {
                                     Text("设为后轮")
                                         .font(.caption2.weight(.semibold))
@@ -1067,34 +1213,39 @@ struct ContentView: View {
                 tpWheelCard(1)
             }
 
-            // 扫描传感器：开始/停止 + 候选列表（每行手动「设为前轮 / 设为后轮」，固件不会自动绑定）
+            // 手机接收并转发（推荐）：圆屏蓝牙承载有限，用手机扫传感器再转发
+            tpRelayCard()
+
+            // 圆屏自己扫描：开始/停止 + 候选列表（每行手动「设为前轮 / 设为后轮」，固件不会自动绑定）
             tpScanCard()
 
             CardView {
-                Text("绑定管理").font(.headline).foregroundColor(AppTheme.text)
+                Text("圆屏独立绑定").font(.headline).foregroundColor(AppTheme.text)
                 HStack {
-                    Text("前轮 MAC").font(.footnote).foregroundColor(ContentView.sub)
+                    Text("前轮编号").font(.footnote).foregroundColor(ContentView.sub)
                     Spacer()
-                    Text(ble.tpMacFront.isEmpty ? "未绑定" : ble.tpMacFront)
+                    Text(ble.tpVidFront.isEmpty ? "未绑定" : ble.tpVidFront)
                         .font(.system(.footnote, design: .monospaced))
-                        .foregroundColor(ble.tpMacFront.isEmpty ? .orange : AppTheme.text)
+                        .foregroundColor(ble.tpVidFront.isEmpty ? .orange : AppTheme.text)
+                        .lineLimit(1).minimumScaleFactor(0.6)
                     if !ble.tpMacFront.isEmpty {
                         Button("解绑") { ble.tpUnbind(0) }
                             .font(.caption2).buttonStyle(.bordered).tint(.orange)
                     }
                 }
                 HStack {
-                    Text("后轮 MAC").font(.footnote).foregroundColor(ContentView.sub)
+                    Text("后轮编号").font(.footnote).foregroundColor(ContentView.sub)
                     Spacer()
-                    Text(ble.tpMacRear.isEmpty ? "未绑定" : ble.tpMacRear)
+                    Text(ble.tpVidRear.isEmpty ? "未绑定" : ble.tpVidRear)
                         .font(.system(.footnote, design: .monospaced))
-                        .foregroundColor(ble.tpMacRear.isEmpty ? .orange : AppTheme.text)
+                        .foregroundColor(ble.tpVidRear.isEmpty ? .orange : AppTheme.text)
+                        .lineLimit(1).minimumScaleFactor(0.6)
                     if !ble.tpMacRear.isEmpty {
                         Button("解绑") { ble.tpUnbind(1) }
                             .font(.caption2).buttonStyle(.bordered).tint(.orange)
                     }
                 }
-                Text("绑定后圆屏只认这两个 MAC 并固定前/后轮位，陌生广播一律忽略，杜绝误认邻车或手机。绑定写入圆屏，断电重启仍保留。")
+                Text("绑定按厂商编号（广播里从不变化的字节），传感器换电池或重启后地址变了也不会掉线；地址只做兜底。手机连着时圆屏不常开扫描，手机不在时圆屏用这里的绑定独立报警。绑定写入圆屏，断电重启仍保留。")
                     .font(.caption2).foregroundColor(ContentView.sub)
             }
 

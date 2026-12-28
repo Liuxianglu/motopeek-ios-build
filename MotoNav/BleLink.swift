@@ -59,15 +59,20 @@ final class BleLink: NSObject, ObservableObject {
     @Published var tpRearAlarm = 3
     @Published var tpMacFront = ""             // 已绑定 MAC（空 = 未绑定）
     @Published var tpMacRear = ""
-    @Published var tpScanning = false          // 扫描窗口是否进行中（不再区分轮位，绑定由用户手动指定）
+    @Published var tpVidFront = ""             // 已绑定厂商编号（稳定字节 hex；空 = 未按编号绑定）
+    @Published var tpVidRear = ""
+    @Published var tpScanning = false          // 圆屏扫描窗口是否进行中（绑定由用户手动指定）
     @Published var tpScanState = 0             // 0 空闲 1 扫描中 2 刚完成一次绑定 3 窗口结束
     @Published var tpScanRemain = 0            // 扫描窗口剩余秒数
     @Published var tpScanNote = ""             // 最近一次扫描结果提示
-    @Published var tpCands: [TpCandidate] = [] // 扫描窗口内扫到的候选传感器
+    @Published var tpCands: [TpCandidate] = [] // 圆屏扫描窗口内扫到的候选传感器
     @Published var tpLastRefresh: Date? = nil   // 最近一次拿到固件数值的时刻
     @Published var tpRefreshing = false         // 已发 #TPG、等待固件回包
     @Published var tpLowBar = 1.85              // 低压报警阈值（bar）
     @Published var tpHighTemp = 70              // 高温报警阈值（°C）
+    // 手机转发：手机自己扫传感器（省圆屏蓝牙承载），按厂商编号绑定轮位后每 2 秒转发给圆屏
+    @Published var tpRelayOn = false
+    @Published var tpRelayNote = ""
     static let tpAutoRefreshInterval: TimeInterval = 300   // 每 5 分钟自动刷新一次
     struct TpCandidate: Identifiable {
         let id: String          // MAC
@@ -76,6 +81,9 @@ final class BleLink: NSObject, ObservableObject {
         let temp: Int?
         let boundSlot: Int      // 固件告知的已绑轮位：-1 未绑 / 0 前轮 / 1 后轮
         let name: String
+        let vid: String         // 厂商编号（广播里从不变化的字节，? = 还没学到）
+        let raw: String         // 原始厂商数据 hex
+        let frames: Int         // 已收到的广播帧数
     }
 
     private var central: CBCentralManager!
@@ -326,16 +334,89 @@ final class BleLink: NSObject, ObservableObject {
         tpScanning = false; tpScanState = 0
         tpScanNote = "已停止扫描"
     }
-    /// 手动绑定：用户显式指定某个 MAC 装在哪个轮位（0 前轮 / 1 后轮）
-    func tpBindManual(_ slot: Int, mac: String) {
+    /// 手动绑定：用户显式指定某个传感器装在哪个轮位（0 前轮 / 1 后轮）。
+    /// 优先按厂商编号绑定（传感器换电池/重启后 MAC 会变），MAC 只用于编号重复时消歧。
+    func tpBindManual(_ slot: Int, vid: String, mac: String) {
         guard isReady else { return }
-        sendOnce("#TPB,\(slot),\(mac)")
+        let v = vid == "?" ? "" : vid
+        if v.isEmpty { sendOnce("#TPB,\(slot),\(mac)") }          // 还没学到编号：退回按 MAC 绑定
+        else if mac.isEmpty { sendOnce("#TPB,\(slot),\(v)") }
+        else { sendOnce("#TPB,\(slot),\(v),\(mac)") }
     }
     /// 解绑：slot 0=前轮 1=后轮，nil=两个都解
     func tpUnbind(_ slot: Int?) {
         sendOnce(slot.map { "#TPU,\($0)" } ?? "#TPU")
-        if slot == nil || slot == 0 { tpMacFront = ""; tpFront = 0; tpFrontTemp = -99; tpFrontAlarm = 3 }
-        if slot == nil || slot == 1 { tpMacRear = ""; tpRear = 0; tpRearTemp = -99; tpRearAlarm = 3 }
+        if slot == nil || slot == 0 { tpMacFront = ""; tpVidFront = ""; tpFront = 0; tpFrontTemp = -99; tpFrontAlarm = 3 }
+        if slot == nil || slot == 1 { tpMacRear = ""; tpVidRear = ""; tpRear = 0; tpRearTemp = -99; tpRearAlarm = 3 }
+    }
+
+    // MARK: - 手机转发（推荐）：手机自己扫传感器 → 按厂商编号绑定轮位 → 每 2 秒转发给圆屏
+    // 圆屏蓝牙承载有限，手机转发时圆屏不再常开扫描；手机不在时圆屏才用自己绑定的传感器独立报警。
+
+    @Published var tpPhoneVidFront = UserDefaults.standard.string(forKey: "tp.phone.vid.front") ?? ""
+    @Published var tpPhoneVidRear = UserDefaults.standard.string(forKey: "tp.phone.vid.rear") ?? ""
+    var tpScanner: TpSensorScanner { TpSensorScanner.shared }
+    private var tpRelayTimer: Timer?
+
+    func tpRelaySet(_ on: Bool) {
+        tpRelayOn = on
+        tpRelayTimer?.invalidate(); tpRelayTimer = nil
+        if on {
+            TpSensorScanner.shared.start()
+            sendOnce("#TPE,1")                              // 告诉圆屏：数据由手机转发
+            tpRelayTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+                self?.tpRelayPush()
+            }
+            tpRelayNote = "手机正在扫描传感器并转发给圆屏"
+        } else {
+            TpSensorScanner.shared.stop()
+            tpRelayNote = "已停止转发"
+        }
+    }
+    func tpRelayBind(_ slot: Int, vid: String) {
+        guard !vid.isEmpty else { tpRelayNote = "这个设备还没学到厂商编号，再扫一会儿"; return }
+        if slot == 0 {
+            if tpPhoneVidRear == vid { tpRelayNote = "这个编号已经绑在后轮"; return }
+            tpPhoneVidFront = vid; UserDefaults.standard.set(vid, forKey: "tp.phone.vid.front")
+            tpRelayNote = "已设为前轮（手机转发）"
+        } else {
+            if tpPhoneVidFront == vid { tpRelayNote = "这个编号已经绑在前轮"; return }
+            tpPhoneVidRear = vid; UserDefaults.standard.set(vid, forKey: "tp.phone.vid.rear")
+            tpRelayNote = "已设为后轮（手机转发）"
+        }
+        tpRelayPush()
+    }
+    func tpRelayUnbind(_ slot: Int?) {
+        if slot == nil || slot == 0 { tpPhoneVidFront = ""; UserDefaults.standard.removeObject(forKey: "tp.phone.vid.front") }
+        if slot == nil || slot == 1 { tpPhoneVidRear = ""; UserDefaults.standard.removeObject(forKey: "tp.phone.vid.rear") }
+        tpRelayNote = "已解除手机侧绑定"
+        tpRelayPush()
+    }
+    private func tpRelayPush() {
+        guard tpRelayOn else { return }
+        let now = Date()
+        func read(_ vid: String) -> (Double, Int, Int) {          // 压力、温度、报警等级
+            guard !vid.isEmpty,
+                  let s = TpSensorScanner.shared.sensors.first(where: { $0.vid == vid }),
+                  now.timeIntervalSince(s.lastSeen) <= 12,
+                  let b = s.bar else { return (0, -99, 3) }       // 12 秒没广播 = 离线
+            let t = s.temp ?? -99
+            return (b, t, BleLink.tpAlarm(bar: b, temp: t, lowBar: tpLowBar, highTemp: tpHighTemp))
+        }
+        let f = read(tpPhoneVidFront), r = read(tpPhoneVidRear)
+        let msg = "#TP,\(Int(f.0 * 100)),\(f.2),\(Int(r.0 * 100)),\(r.2),\(f.1),\(r.1)"
+        if isReady { sendOnce(msg) }
+        // 本地也更新一份，界面不用等圆屏回包
+        tpFront = f.0; tpFrontTemp = f.1; tpFrontAlarm = f.2
+        tpRear = r.0; tpRearTemp = r.1; tpRearAlarm = r.2
+        tpLastRefresh = now
+    }
+    /// 报警等级与固件保持一致：0 正常 1 偏低 2 危险 3 离线
+    static func tpAlarm(bar: Double, temp: Int, lowBar: Double, highTemp: Int) -> Int {
+        if bar <= 0 { return 3 }
+        if bar <= lowBar || temp > highTemp { return 2 }
+        if bar < lowBar + 0.15 { return 1 }
+        return 0
     }
 
     /// 发一条文字消息（同类型只留最新）
@@ -787,6 +868,31 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             tpMacRear = p[4] == "?" ? "" : p[4]
             return
         }
+        // 已绑定厂商编号：T,TPMS,VID,前编号|?,后编号|?（? = 未绑定或仅按 MAC 绑定）
+        if s.hasPrefix("T,TPMS,VID,") {
+            let p = s.split(separator: ",").map(String.init)
+            guard p.count >= 5 else { return }
+            tpVidFront = p[3] == "?" ? "" : p[3]
+            tpVidRear = p[4] == "?" ? "" : p[4]
+            return
+        }
+        // 绑定失败原因：T,TPMS,BINDERR,轮位,原因（1 没找到该编号 2 编号重复 3 与另一轮位相同 4 未识别为胎压广播 5 编号太短已退回 MAC）
+        if s.hasPrefix("T,TPMS,BINDERR,") {
+            let p = s.split(separator: ",").map(String.init)
+            guard p.count >= 5 else { return }
+            let why = Int(p[4]) ?? 0
+            let msg: String
+            switch why {
+            case 1: msg = "绑定失败：圆屏候选列表里没有这个编号，请重新扫描"
+            case 2: msg = "绑定失败：有两台设备编号相同，请改用圆屏 MAC 绑定"
+            case 3: msg = "绑定失败：这个编号已经绑在另一个轮位上"
+            case 4: msg = "绑定失败：这台设备没识别出胎压广播"
+            case 5: msg = "编号信息太少，已改按 MAC 绑定（换电池后可能掉线，建议多扫一会儿再绑）"
+            default: msg = "绑定失败"
+            }
+            tpScanNote = msg
+            return
+        }
         // 扫描进度：T,TPMS,SCAN,轮位(恒-1),状态(0已停止/1扫描中/2刚绑定/3窗口结束),剩余秒,候选数
         if s.hasPrefix("T,TPMS,SCAN,") {
             let p = s.split(separator: ",").map(String.init)
@@ -808,7 +914,7 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
             return
         }
-        // 扫描候选：T,TPMS,CAND,轮位(恒-1),MAC,RSSI,bar×100(-1=未识别),温度,已绑轮位(-1/0/1),名称
+        // 扫描候选：T,TPMS,CAND,轮位(恒-1),MAC,RSSI,bar×100(-1=未识别),温度,已绑轮位(-1/0/1),名称,厂商编号,原始广播hex,帧数
         // 名称可能为空，必须保留空字段，否则下标会错位
         if s.hasPrefix("T,TPMS,CAND,") {
             let p = s.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
@@ -821,8 +927,11 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
                                 bar: bar100 >= 0 ? Double(bar100) / 100.0 : nil,
                                 temp: bar100 >= 0 ? Int(p[7]) : nil,
                                 boundSlot: Int(p[8]) ?? -1,
-                                name: p.count >= 10 ? p[9...].joined(separator: ",") : "")
-            // 同 MAC 原地更新（固件会在数值变化时重报），保持列表实时
+                                name: p[9],
+                                vid: p.count >= 11 ? (p[10] == "?" ? "" : p[10]) : "",
+                                raw: p.count >= 12 ? (p[11] == "?" ? "" : p[11]) : "",
+                                frames: p.count >= 13 ? (Int(p[12]) ?? 0) : 0)
+            // 同 MAC 原地更新（固件会在数值/编号变化时重报），保持列表实时
             if let i = tpCands.firstIndex(where: { $0.id == mac }) { tpCands[i] = c }
             else { tpCands.append(c) }
             return
@@ -871,5 +980,123 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             return
         }
         onNotify?(s)
+    }
+}
+
+/// 手机端胎压传感器扫描器：手机自己扫 BLE 广播（圆屏蓝牙承载有限），
+/// 学习每台设备的「厂商编号」（广播里从不变化的字节），按编号绑定前/后轮后由 BleLink 转发给圆屏。
+final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegate {
+    static let shared = TpSensorScanner()
+
+    struct Sensor: Identifiable {
+        var vid: String            // 厂商编号（稳定字节 hex；空 = 还没学到）
+        var mac: String            // 本次广播地址（可能随换电池/重启变化）
+        var rssi: Int
+        var bar: Double?
+        var temp: Int?
+        var raw: String            // 原始厂商数据 hex（对照原厂 App 的编号用）
+        var frames: Int
+        var lastSeen: Date
+        var id: String { vid.isEmpty ? mac : vid }
+    }
+
+    @Published private(set) var sensors: [Sensor] = []
+    @Published private(set) var scanning = false
+
+    private var central: CBCentralManager?
+    private struct Learn { var md: [UInt8]; var vary: [Bool]; var frames: Int }
+    private var learn: [String: Learn] = [:]          // 按广播地址学习
+    private var byVid: [String: Sensor] = [:]
+    private let mdMax = 24
+
+    func start() {
+        if central == nil { central = CBCentralManager(delegate: self, queue: .main) }
+        scanning = true
+        guard let c = central, c.state == .poweredOn else { return }   // 状态回调里再开扫
+        c.scanForPeripherals(withServices: nil,
+                             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+    }
+    func stop() {
+        central?.stopScan()
+        scanning = false
+    }
+    func clear() {
+        learn.removeAll(); byVid.removeAll(); sensors = []
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state == .poweredOn, scanning {
+            central.scanForPeripherals(withServices: nil,
+                                       options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+              data.count >= 6 else { return }
+        let md = [UInt8](data.prefix(mdMax))
+        let mac = peripheral.identifier.uuidString
+
+        var l = learn[mac] ?? Learn(md: md, vary: [Bool](repeating: false, count: md.count), frames: 0)
+        if l.md.count == md.count {
+            for i in 0..<md.count where l.md[i] != md[i] { l.vary[i] = true }   // 变化过的字节排除出编号
+        } else {
+            l = Learn(md: md, vary: [Bool](repeating: false, count: md.count), frames: 0)
+        }
+        let parsed = TpSensorScanner.parse(md)
+        if let p = parsed { for i in p.vary where i < l.vary.count { l.vary[i] = true } }
+        l.frames += 1
+        learn[mac] = l
+
+        var vid = ""
+        for i in 0..<l.md.count where !l.vary[i] { vid += String(format: "%02X", l.md[i]) }
+        let key = vid.isEmpty ? mac : vid
+        var s = byVid[key] ?? Sensor(vid: vid, mac: mac, rssi: 0, bar: nil, temp: nil,
+                                     raw: "", frames: 0, lastSeen: Date())
+        s.vid = vid; s.mac = mac; s.rssi = RSSI.intValue
+        s.raw = md.map { String(format: "%02X", $0) }.joined()
+        s.frames = l.frames; s.lastSeen = Date()
+        if let p = parsed { s.bar = p.bar; s.temp = p.temp }
+        byVid[key] = s
+        sensors = byVid.values.sorted { $0.rssi > $1.rssi }
+    }
+
+    /// 广播解析：与固件 tpParse() 完全一致；vary 是承载压力/温度的字节下标（不能进厂商编号）
+    static func parse(_ d: [UInt8]) -> (bar: Double, temp: Int, vary: [Int])? {
+        func plausible(_ b: Double, _ t: Int) -> Bool { b > 0.3 && b < 9.0 && t > -30 && t < 90 }
+        func rd32le(_ o: Int) -> UInt32 {
+            UInt32(d[o]) | (UInt32(d[o + 1]) << 8) | (UInt32(d[o + 2]) << 16) | (UInt32(d[o + 3]) << 24)
+        }
+        func rd16be(_ o: Int) -> UInt16 { (UInt16(d[o]) << 8) | UInt16(d[o + 1]) }
+        let n = d.count
+        if n >= 18, d[0] == 0x00, d[1] == 0x01, (0x80...0x83).contains(d[2]) {
+            let b = Double(rd32le(8)) / 100000.0
+            let t = Int(Double(rd32le(12)) / 100.0)
+            if plausible(b, t) { return (b, t, Array(8...15)) }
+        }
+        for off in stride(from: 0, through: 2, by: 2) {
+            if n >= off + 7 {
+                let v = Double(d[off + 1]) / 10.0
+                let t = Int(Int8(bitPattern: d[off + 2]))
+                if v > 1.0 && v <= 3.7 && t > -30 && t < 90 {
+                    let raw = rd16be(off + 3)
+                    let cands = [Double(raw) / 10000.0, Double(raw) / 1000.0,
+                                 (Double(raw) / 10.0) / 14.5038, Double(raw) / 100.0]
+                    for b in cands where plausible(b, t) { return (b, t, Array((off + 1)...(off + 4))) }
+                }
+            }
+            if n >= off + 6 {
+                let v = Double(d[off]) / 10.0
+                let t = Int(Int8(bitPattern: d[off + 1]))
+                if v > 1.0 && v <= 3.7 && t > -30 && t < 90 {
+                    let raw = rd16be(off + 2)
+                    let cands = [Double(raw) / 10000.0, Double(raw) / 1000.0,
+                                 (Double(raw) / 10.0) / 14.5038, Double(raw) / 100.0]
+                    for b in cands where plausible(b, t) { return (b, t, Array(off...(off + 3))) }
+                }
+            }
+        }
+        return nil
     }
 }
