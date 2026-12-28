@@ -868,7 +868,7 @@ struct ContentView: View {
         case 0: return "正常"
         case 1: return "偏低"
         case 2: return "危险"
-        default: return "等待传感器广播"
+        default: return "离线"          // 传感器未连接/未探测到广播
         }
     }
 
