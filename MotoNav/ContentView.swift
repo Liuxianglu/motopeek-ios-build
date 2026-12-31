@@ -42,6 +42,7 @@ struct ContentView: View {
     @State private var draftServerUrl = Settings.shared.mediaServerUrlInUse
     @State private var draftServerToken = Settings.shared.mediaServerTokenInUse
     @State private var serverSaveFlash = false
+    @State private var serverTestStatus = ""
 
     @State private var query = ""
     @State private var dest: SearchService.Place?
@@ -1313,6 +1314,26 @@ struct ContentView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { serverSaveFlash = false }
     }
 
+    /// 直接探测花生壳 /health，让用户不用盯服务器窗口也能确认 App→服务器链路是否通
+    private func testMediaServer() {
+        let root = draftServerUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !root.isEmpty, var comp = URLComponents(string: root + "/health") else {
+            serverTestStatus = "请先填写媒体服务器地址"; return
+        }
+        let token = draftServerToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !token.isEmpty { comp.queryItems = [URLQueryItem(name: "tk", value: token)] }
+        guard let url = comp.url else { serverTestStatus = "地址格式不正确"; return }
+        serverTestStatus = "正在连接…"
+        var req = URLRequest(url: url); req.timeoutInterval = 6
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let ok = error == nil && code == 200
+            let msg = ok ? "连接成功 · 媒体服务器在线" : "连接失败（\(code != 0 ? "HTTP \(code)" : (error?.localizedDescription ?? "无法连接"))）· 请核对地址、花生壳映射与本机服务"
+            DispatchQueue.main.async { self.serverTestStatus = msg }
+        }.resume()
+    }
+
     // MARK: 圆屏设置
     /// 开机设置：开机动画选择卡（可扩展多个动画）+ 亮度 + 圆屏方向
     private var bootCard: some View {
@@ -1450,6 +1471,11 @@ struct ContentView: View {
                         .font(.subheadline).foregroundColor(.white)
                         .padding(.horizontal, 16).padding(.vertical, 8)
                         .background(RoundedRectangle(cornerRadius: 8).fill(ContentView.pink))
+                    Button("测试连接") { testMediaServer() }
+                        .font(.subheadline).foregroundColor(ContentView.cyan)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(ContentView.bg))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ContentView.stroke, lineWidth: 1))
                     if serverSaveFlash {
                         Text("已保存").font(.caption).foregroundColor(ContentView.cyan)
                     } else if draftServerUrl.trimmingCharacters(in: .whitespacesAndNewlines) != settings.mediaServerUrlInUse
@@ -1457,9 +1483,12 @@ struct ContentView: View {
                         Text("有未保存的修改").font(.caption).foregroundColor(AppTheme.sub)
                     }
                 }
+                if !serverTestStatus.isEmpty {
+                    Text(serverTestStatus).font(.caption2).foregroundColor(serverTestStatus.hasPrefix("连接成功") ? ContentView.cyan : Color.orange)
+                }
                 Text(settings.mediaServerUrlInUse.isEmpty
-                     ? "留空：沿用 LRCLIB 歌词与系统封面；填服务器地址改用网易云逐句歌词和真实专辑图。"
-                     : "已启用网易云媒体服务器，失败自动回退默认来源。")
+                     ? "留空：不显示逐句歌词，专辑取系统封面（网易云等第三方 App 常取不到）。填地址可显示网易云简体歌词与真实专辑图。"
+                     : "已启用网易云媒体服务器（简体逐句歌词 + 真实专辑封面）。可点「测试连接」确认手机能访问。")
                     .font(.caption2).foregroundColor(AppTheme.sub)
                 Text("先在音乐 App 中播放，再用圆屏切歌或暂停。歌名和歌手由播放器提供。")
                     .font(.caption).foregroundColor(AppTheme.sub)
