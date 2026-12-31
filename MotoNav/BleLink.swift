@@ -320,8 +320,8 @@ final class BleLink: NSObject, ObservableObject {
         return Date().timeIntervalSince(last) >= Self.tpAutoRefreshInterval
     }
 
-    /// 胎压页可见期间的实时轮询间隔：数值变化 3 秒内跟进（BLE 文本查询流量极小）
-    static let tpLiveRefreshInterval: TimeInterval = 3
+    /// 胎压页可见期间的实时轮询间隔：数值变化 1 秒内跟进（BLE 文本查询流量极小）
+    static let tpLiveRefreshInterval: TimeInterval = 1
 
     /// 设置报警阈值：压力低于 lowBar 或温度高于 highTemp 时圆屏报警并写 NVS
     func tpSetLimits(lowBar: Double, highTemp: Int) {
@@ -1037,7 +1037,7 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
     /// v1.0.57：周期性重启扫描会话。iOS 即使 AllowDuplicatesKey 对同一设备
     /// 原地变化的载荷也派发得很迟钝（模拟器改数值要 stop/start 广播手机才收到）；
     /// 重启扫描 = 新会话，iOS 重新派发已见设备。纯接收端操作，不影响耳机/电台。
-    private static let rescanInterval: TimeInterval = 15
+    private static let rescanInterval: TimeInterval = 5
 
     private func beginScan(_ c: CBCentralManager) {
         c.scanForPeripherals(withServices: nil,

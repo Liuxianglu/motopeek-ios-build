@@ -1296,7 +1296,7 @@ struct ContentView: View {
                 .disabled(!ble.isReady)
             }
         }
-        // 进入胎压页：立刻拉一次；页面可见期间每 3 秒静默轮询，数值实时跟随传感器/模拟器变化
+        // 进入胎压页：立刻拉一次；页面可见期间每 1 秒静默轮询，数值实时跟随传感器/模拟器变化
         .onAppear {
             ble.tpRefresh()
             tpTimer?.invalidate()
