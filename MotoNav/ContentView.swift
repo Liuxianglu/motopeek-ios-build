@@ -914,8 +914,8 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("手机接收并转发（推荐）").font(.headline).foregroundColor(AppTheme.text)
                     Text(ble.tpRelayOn
-                         ? "手机在扫传感器，每 2 秒转发给圆屏"
-                         : "圆屏蓝牙承载有限，建议用手机接收传感器再转发")
+                         ? "手机在扫传感器并转发给圆屏（打开 App 自动开启）"
+                         : "绑定前后轮后，打开 App 会自动开始转发")
                         .font(.caption2).foregroundColor(ble.tpRelayOn ? .orange : ContentView.sub)
                 }
                 Spacer()

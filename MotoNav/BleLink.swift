@@ -126,6 +126,9 @@ final class BleLink: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        // v1.0.56：绑定过前后轮后，打开 App 自动开始「手机接收并转发」，不用再手动点开始。
+        // 圆屏没连上也没关系：#TPE,1 已记入状态表，连上后自动补发；#TP 由 2 秒定时器持续推送。
+        if !tpPhoneVidFront.isEmpty || !tpPhoneVidRear.isEmpty { tpRelaySet(true) }
         central = CBCentralManager(delegate: self, queue: .main,
                                    options: [CBCentralManagerOptionRestoreIdentifierKey: "motonav.central"])
         clockObserver=NotificationCenter.default.addObserver(forName:UIApplication.significantTimeChangeNotification,object:nil,queue:.main){[weak self] _ in self?.syncPhoneClock(force:true)}
@@ -363,13 +366,14 @@ final class BleLink: NSObject, ObservableObject {
         tpRelayTimer?.invalidate(); tpRelayTimer = nil
         if on {
             TpSensorScanner.shared.start()
-            sendOnce("#TPE,1")                              // 告诉圆屏：数据由手机转发
+            send("#TPE,1")                                  // 告诉圆屏：数据由手机转发（记入状态表，重连/圆屏重启后自动补发）
             tpRelayTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
                 self?.tpRelayPush()
             }
             tpRelayNote = "手机正在扫描传感器并转发给圆屏"
         } else {
             TpSensorScanner.shared.stop()
+            send("#TPE,0")                                  // 圆屏恢复用自己绑定的传感器
             tpRelayNote = "已停止转发"
         }
     }
