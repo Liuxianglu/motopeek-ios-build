@@ -51,6 +51,6 @@ import Foundation
 //             传感器换电池/重启后 BLE 地址变了也不会掉线（MAC 只做兜底）；
 //             新增手机接收并转发：手机自己扫传感器、按编号绑定前/后轮、每 2 秒转发给圆屏，
 //             圆屏蓝牙承载有限，手机连着时不再常开扫描；候选列表显示编号与原始广播，绑定失败有原因提示。
-let APP_VERSION = "iOS v1.0.51"
+let APP_VERSION = "iOS v1.0.52"
 
 // 高德 key 不再写在代码里（iOS v0.7 起）：用户在 App 的「Key 设置」里填，存在手机上，见 Settings.swift

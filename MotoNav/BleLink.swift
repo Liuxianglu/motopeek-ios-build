@@ -1062,7 +1062,8 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
         sensors = byVid.values.sorted { $0.rssi > $1.rssi }
     }
 
-    /// 广播解析：与固件 tpParse() 完全一致；vary 是承载压力/温度的字节下标（不能进厂商编号）
+    /// 广播解析：与固件 tpParse() 完全一致（严格帧内核 + 偏移自适应 + 启发式兜底）；
+    /// vary 是承载压力/温度/电量/状态的字节下标（不能进厂商编号）
     static func parse(_ d: [UInt8]) -> (bar: Double, temp: Int, vary: [Int])? {
         func plausible(_ b: Double, _ t: Int) -> Bool { b > 0.3 && b < 9.0 && t > -30 && t < 90 }
         func rd32le(_ o: Int) -> UInt32 {
@@ -1070,11 +1071,26 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
         }
         func rd16be(_ o: Int) -> UInt16 { (UInt16(d[o]) << 8) | UInt16(d[o + 1]) }
         let n = d.count
-        if n >= 18, d[0] == 0x00, d[1] == 0x01, (0x80...0x83).contains(d[2]) {
-            let b = Double(rd32le(8)) / 100000.0
-            let t = Int(Double(rd32le(12)) / 100.0)
-            if plausible(b, t) { return (b, t, Array(8...15)) }
+        // A. 严格帧内核（取 ra6070 / page7 并集）：帧标记 00 01 + 四道校验 + 偏移自适应
+        func parseStrict(_ m: Int) -> (Double, Int, [Int])? {
+            if m < 0 || m + 18 > n { return nil }
+            if d[m] != 0x00 || d[m + 1] != 0x01 { return nil }         // ① 帧标记
+            let status = d[m + 17]
+            if status == 0xFF { return nil }                           // ② 无效帧
+            let kPa = Double(rd32le(m + 8)) / 1000.0
+            if kPa > 1500.0 { return nil }                             // ③ 上限拦错位；下限不拦(0 压=拆胎)
+            let tempRaw = Int32(bitPattern: rd32le(m + 12))
+            let tC = Double(tempRaw) / 100.0
+            let tempValid = (tempRaw != 0) && (tC >= -60.0) && (tC <= 150.0)  // ④ 温度合法性
+            let bar = kPa / 100.0
+            let temp = tempValid ? Int(tC.rounded(.toNearestOrAwayFromZero)) : -99
+            let vary = Array((m + 8)...(m + 17))
+            return (bar, temp, vary)
         }
+        if let r = parseStrict(0) { return r }
+        if let r = (1..<n).first(where: { $0 + 18 <= n && d[$0] == 0x00 && d[$0 + 1] == 0x01 })
+            .flatMap({ parseStrict($0) }) { return r }
+        // B. 其他厂家自定义格式：启发式兜底
         for off in stride(from: 0, through: 2, by: 2) {
             if n >= off + 7 {
                 let v = Double(d[off + 1]) / 10.0
