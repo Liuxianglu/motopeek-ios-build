@@ -199,7 +199,6 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 16) {
                             header
                             cruiseCard
-                            routeButtons
                             destCard
                         }
                         VStack(alignment: .leading, spacing: 16) {
@@ -229,22 +228,18 @@ struct ContentView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// 主页：路线规划入口（巡航 + 车型 + 去哪儿 + 开始导航）
+    /// 主页：路线规划入口（巡航 + 去哪儿 + 开始导航；车型已在去哪儿卡片里选，不重复显示）
     private var homePageContent: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
             cruiseCard
-            routeButtons
             destCard
         }
     }
 
-    /// 功能：轨迹 + 胎压 + 常用地点
+    /// 胎压页：只显示胎压（轨迹/常用地点已移除）
     private var featureTabContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ridesTabContent
-            tpmsTabContent
-        }
+        tpmsTabContent
     }
 
     private var ridesTabContent: some View {
@@ -337,6 +332,7 @@ struct ContentView: View {
             ScreenSettingsList { group in
                 secondaryPage(title: group.title) { screenGroupPage(group) }
             }
+            .buttonStyle(.plain)
             connectionManagementCard
         }
     }
@@ -427,19 +423,6 @@ struct ContentView: View {
             Text(subtitle).font(.caption).foregroundColor(ContentView.sub)
         }
         .padding(.top, 8)
-    }
-
-    private var routeButtons: some View {
-        HStack(spacing: 10) {
-            GlassButton(title: "摩托车", style: .tinted, tint: Self.pink, compact: true) {
-                travelMode = .motorcycle
-                navi.clearPlan(); motorPlanner.invalidate()
-            }
-            GlassButton(title: "自行车", style: .tinted, tint: Self.cyan, compact: true) {
-                travelMode = .bicycle
-                navi.clearPlan(); motorPlanner.invalidate()
-            }
-        }
     }
 
     private var header: some View {
@@ -1830,11 +1813,11 @@ func hideKeyboard() {
 }
 
 enum TabSpec {
-    /// 主页 / 功能 / 圆屏 / 我的（与最新 MotoNav 一致的四栏结构）
+    /// 主页 / 胎压 / 圆屏 / 我的（四栏结构；原“功能”页改为纯胎压页）
     static let count=4
-    static let titles=["主页","功能","圆屏","我的"]
-    static let icons=["house","square.grid.2x2","circle.circle","person"]
-    static let fillIcons=["house.fill","square.grid.2x2.fill","circle.circle.fill","person.fill"]
+    static let titles=["主页","胎压","圆屏","我的"]
+    static let icons=["house","gauge.with.dots.needle.67percent","circle.circle","person"]
+    static let fillIcons=["house.fill","gauge.with.dots.needle.67percent","circle.circle.fill","person.fill"]
 }
 enum TabLayout {
     static func isWide(size:CGSize,hSizeClass:UserInterfaceSizeClass?)->Bool {size.width>=700}

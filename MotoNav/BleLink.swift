@@ -1036,6 +1036,8 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
         guard let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
               data.count >= 6 else { return }
         let md = [UInt8](data.prefix(mdMax))
+        // 严格筛选：只收能解出胎压/温度的广播，其余（耳机/手环/信标/手机等）直接丢弃不显示
+        guard let parsed = TpSensorScanner.parse(md) else { return }
         let mac = peripheral.identifier.uuidString
 
         var l = learn[mac] ?? Learn(md: md, vary: [Bool](repeating: false, count: md.count), frames: 0)
@@ -1044,8 +1046,7 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
         } else {
             l = Learn(md: md, vary: [Bool](repeating: false, count: md.count), frames: 0)
         }
-        let parsed = TpSensorScanner.parse(md)
-        if let p = parsed { for i in p.vary where i < l.vary.count { l.vary[i] = true } }
+        for i in parsed.vary where i < l.vary.count { l.vary[i] = true }
         l.frames += 1
         learn[mac] = l
 
@@ -1057,9 +1058,10 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
         s.vid = vid; s.mac = mac; s.rssi = RSSI.intValue
         s.raw = md.map { String(format: "%02X", $0) }.joined()
         s.frames = l.frames; s.lastSeen = Date()
-        if let p = parsed { s.bar = p.bar; s.temp = p.temp }
+        s.bar = parsed.bar; s.temp = parsed.temp
         byVid[key] = s
-        sensors = byVid.values.sorted { $0.rssi > $1.rssi }
+        // 按编号/地址固定顺序，不按 RSSI 实时排序，避免列表来回跳动点不中按钮
+        sensors = byVid.values.sorted { ($0.vid.isEmpty ? $0.mac : $0.vid) < ($1.vid.isEmpty ? $1.mac : $1.vid) }
     }
 
     /// 广播解析：与固件 tpParse() 完全一致（严格帧内核 + 偏移自适应 + 启发式兜底）；

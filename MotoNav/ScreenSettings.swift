@@ -33,14 +33,17 @@ enum ScreenSettingGroup: String, Identifiable, CaseIterable {
     }
 }
 
-/// 圆屏设置分组入口列表
-struct ScreenSettingsList: View {
-    let onSelect: (ScreenSettingGroup) -> Void
+/// 圆屏设置分组入口列表（每行用 NavigationLink 推入子页，与 DeviceConnectionCard 一致）
+struct ScreenSettingsList<Destination: View>: View {
+    private let destination: (ScreenSettingGroup) -> Destination
+    init(@ViewBuilder destination: @escaping (ScreenSettingGroup) -> Destination) {
+        self.destination = destination
+    }
     var body: some View {
         CardView {
             VStack(spacing: 0) {
                 ForEach(Array(ScreenSettingGroup.allCases.enumerated()), id: \.element.id) { index, group in
-                    Button { onSelect(group) } label: {
+                    NavigationLink { destination(group) } label: {
                         HStack(spacing: 14) {
                             Image(systemName: group.icon)
                                 .font(.system(size: 17, weight: .semibold))
