@@ -392,7 +392,7 @@ final class BleLink: NSObject, ObservableObject {
         tpRelayNote = "已解除手机侧绑定"
         tpRelayPush()
     }
-    private func tpRelayPush() {
+    func tpRelayPush() {
         guard tpRelayOn else { return }
         let now = Date()
         func read(_ vid: String) -> (Double, Int, Int) {          // 压力、温度、报警等级
@@ -410,6 +410,18 @@ final class BleLink: NSObject, ObservableObject {
         tpFront = f.0; tpFrontTemp = f.1; tpFrontAlarm = f.2
         tpRear = r.0; tpRearTemp = r.1; tpRearAlarm = r.2
         tpLastRefresh = now
+    }
+
+    private var tpLastScanPush = Date.distantPast
+    /// v1.0.55：扫描收到传感器广播时顺手转发一次（节流 1 秒）。
+    /// App 退后台/锁屏时系统定时器可能被挂起，2 秒周期转发会停；
+    /// 靠广播事件驱动兜底，圆屏就不会因收不到 #TP 而误显示离线。
+    func tpRelayPushFromScan() {
+        guard tpRelayOn else { return }
+        let now = Date()
+        guard now.timeIntervalSince(tpLastScanPush) >= 1.0 else { return }
+        tpLastScanPush = now
+        tpRelayPush()
     }
     /// 报警等级与固件保持一致：0 正常 1 偏低 2 危险 3 离线
     static func tpAlarm(bar: Double, temp: Int, lowBar: Double, highTemp: Int) -> Int {
@@ -1062,6 +1074,9 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
         byVid[key] = s
         // 按编号/地址固定顺序，不按 RSSI 实时排序，避免列表来回跳动点不中按钮
         sensors = byVid.values.sorted { ($0.vid.isEmpty ? $0.mac : $0.vid) < ($1.vid.isEmpty ? $1.mac : $1.vid) }
+        // v1.0.55：真传感器每帧载荷都在变；收到绑定传感器的广播就事件驱动转发一次，
+        // 兜底后台/锁屏时 2 秒定时器被系统挂起导致的转发中断
+        BleLink.shared.tpRelayPushFromScan()
     }
 
     /// 广播解析：与固件 tpParse() 完全一致（严格帧内核 + 偏移自适应 + 启发式兜底）；
