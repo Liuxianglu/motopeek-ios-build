@@ -1296,12 +1296,12 @@ struct ContentView: View {
                 .disabled(!ble.isReady)
             }
         }
-        // 进入胎压页：数据超过 5 分钟就立刻拉一次；页面可见期间每 5 分钟自动刷新
+        // 进入胎压页：立刻拉一次；页面可见期间每 3 秒静默轮询，数值实时跟随传感器/模拟器变化
         .onAppear {
-            if ble.tpRefreshStale { ble.tpRefresh() }
+            ble.tpRefresh()
             tpTimer?.invalidate()
-            tpTimer = Timer.scheduledTimer(withTimeInterval: BleLink.tpAutoRefreshInterval, repeats: true) { _ in
-                BleLink.shared.tpRefresh()
+            tpTimer = Timer.scheduledTimer(withTimeInterval: BleLink.tpLiveRefreshInterval, repeats: true) { _ in
+                BleLink.shared.tpRefresh(live: true)
             }
         }
         .onDisappear { tpTimer?.invalidate(); tpTimer = nil }

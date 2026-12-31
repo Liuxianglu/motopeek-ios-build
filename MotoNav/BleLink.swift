@@ -299,14 +299,19 @@ final class BleLink: NSObject, ObservableObject {
 
     // MARK: - 胎压扫描/绑定（都是一次性动作指令，不能进重连补发队列）
 
-    /// 立即刷新一次实时胎压：固件立刻回 T,TPMS,D。5 分钟自动刷新和手动按钮都走这里
-    func tpRefresh() {
+    /// 立即刷新一次实时胎压：固件立刻回 T,TPMS,D。
+    /// live=false（手动按钮）：带转圈；live=true（页面 3 秒轮询）：静默拉取不打扰
+    func tpRefresh(live: Bool = false) {
         guard isReady else { return }
-        tpRefreshing = true
-        sendOnce("#TPG")
-        // 兜底：2 秒没回包就结束转圈，避免按钮一直转
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.tpRefreshing = false
+        if live {
+            send("#TPG")
+        } else {
+            tpRefreshing = true
+            sendOnce("#TPG")
+            // 兜底：2 秒没回包就结束转圈，避免按钮一直转
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.tpRefreshing = false
+            }
         }
     }
     /// 距上次刷新是否已超过自动刷新间隔（进入页面时用：过期就先拉一次）
@@ -314,6 +319,9 @@ final class BleLink: NSObject, ObservableObject {
         guard let last = tpLastRefresh else { return true }
         return Date().timeIntervalSince(last) >= Self.tpAutoRefreshInterval
     }
+
+    /// 胎压页可见期间的实时轮询间隔：数值变化 3 秒内跟进（BLE 文本查询流量极小）
+    static let tpLiveRefreshInterval: TimeInterval = 3
 
     /// 设置报警阈值：压力低于 lowBar 或温度高于 highTemp 时圆屏报警并写 NVS
     func tpSetLimits(lowBar: Double, highTemp: Int) {
@@ -1024,15 +1032,34 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
     private var learn: [String: Learn] = [:]          // 按广播地址学习
     private var byVid: [String: Sensor] = [:]
     private let mdMax = 24
+    private var rescanTimer: Timer?
+
+    /// v1.0.57：周期性重启扫描会话。iOS 即使 AllowDuplicatesKey 对同一设备
+    /// 原地变化的载荷也派发得很迟钝（模拟器改数值要 stop/start 广播手机才收到）；
+    /// 重启扫描 = 新会话，iOS 重新派发已见设备。纯接收端操作，不影响耳机/电台。
+    private static let rescanInterval: TimeInterval = 15
+
+    private func beginScan(_ c: CBCentralManager) {
+        c.scanForPeripherals(withServices: nil,
+                             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+    }
 
     func start() {
         if central == nil { central = CBCentralManager(delegate: self, queue: .main) }
         scanning = true
         guard let c = central, c.state == .poweredOn else { return }   // 状态回调里再开扫
-        c.scanForPeripherals(withServices: nil,
-                             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        beginScan(c)
+        if rescanTimer == nil {
+            rescanTimer = Timer.scheduledTimer(withTimeInterval: Self.rescanInterval, repeats: true) { [weak self] _ in
+                guard let self = self, self.scanning,
+                      let c = self.central, c.state == .poweredOn else { return }
+                c.stopScan()
+                self.beginScan(c)
+            }
+        }
     }
     func stop() {
+        rescanTimer?.invalidate(); rescanTimer = nil
         central?.stopScan()
         scanning = false
     }
@@ -1042,8 +1069,7 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn, scanning {
-            central.scanForPeripherals(withServices: nil,
-                                       options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+            beginScan(central)
         }
     }
 
