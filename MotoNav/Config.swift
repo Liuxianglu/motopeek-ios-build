@@ -54,6 +54,6 @@ import Foundation
 //             iOS v1.0.57：胎压页实时轮询——原来只有进页/每 5 分钟才发 #TPG 查询圆屏，
 //             网页模拟器或真实传感器改了数值要等最长 5 分钟才变；现在页面可见期间每 3 秒
 //             静默拉一次（live 模式不转圈），手动刷新按钮保留转圈。
-let APP_VERSION = "iOS v1.0.57"
+let APP_VERSION = "iOS v1.0.58"
 
 // 高德 key 不再写在代码里（iOS v0.7 起）：用户在 App 的「Key 设置」里填，存在手机上，见 Settings.swift

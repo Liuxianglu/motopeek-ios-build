@@ -431,7 +431,7 @@ final class BleLink: NSObject, ObservableObject {
     func tpRelayPushFromScan() {
         guard tpRelayOn else { return }
         let now = Date()
-        guard now.timeIntervalSince(tpLastScanPush) >= 1.0 else { return }
+        guard now.timeIntervalSince(tpLastScanPush) >= 0.3 else { return }
         tpLastScanPush = now
         tpRelayPush()
     }
@@ -1037,7 +1037,7 @@ final class TpSensorScanner: NSObject, ObservableObject, CBCentralManagerDelegat
     /// v1.0.57：周期性重启扫描会话。iOS 即使 AllowDuplicatesKey 对同一设备
     /// 原地变化的载荷也派发得很迟钝（模拟器改数值要 stop/start 广播手机才收到）；
     /// 重启扫描 = 新会话，iOS 重新派发已见设备。纯接收端操作，不影响耳机/电台。
-    private static let rescanInterval: TimeInterval = 5
+    private static let rescanInterval: TimeInterval = 2
 
     private func beginScan(_ c: CBCentralManager) {
         c.scanForPeripherals(withServices: nil,
